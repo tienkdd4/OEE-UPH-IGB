@@ -1,0 +1,853 @@
+<!DOCTYPE html>
+<html lang="en">
+
+  <head>
+    <meta charset="UTF-8">
+    <title>OEE &amp; UPH</title>
+    <link rel="stylesheet" href="./style.css">
+
+  </head>
+    
+  <body>
+  <!-- ==================== [BẮT ĐẦU HTML 1: HEADER, MENU 8 TAB & BỘ LỌC] ==================== -->
+<div class="app-container">
+  <header class="glass-panel header-panel">
+    <button id="btnTheme" class="theme-toggle-btn">🌙 Dark Mode</button>
+
+    <div class="header-titles">
+      <h1 class="main-title">HỆ THỐNG QUẢN LÝ HIỆU SUẤT OEE & UPH</h1>
+      <p class="sub-title">Theo dõi chỉ số vận hành thiết bị, phân tích tổn thất A/P/Q Loss & đồng bộ dữ liệu</p>
+    </div>
+
+    <nav class="pill-nav">
+      <button data-tab="oee" id="btn-oee" class="pill-btn active">📊 Dashboard OEE</button>
+      <button data-tab="uph" id="btn-uph" class="pill-btn">⚡ Dashboard UPH</button>
+      <button data-tab="downtime" id="btn-downtime" class="pill-btn">⏱️ Downtime</button>
+      <button data-tab="ng" id="btn-ng" class="pill-btn">⚠️ Hàng Hư</button>
+      <button data-tab="input" id="btn-input" class="pill-btn">✍️ Nhập Liệu</button>
+      <button data-tab="records" id="btn-records" class="pill-btn">📋 Dữ Liệu Đã Nhập</button>
+      <button data-tab="feedback" id="btn-feedback" class="pill-btn">💬 Phản Hồi</button>
+      <button id="btnSyncNow" class="pill-btn sync-pill">
+        <span id="syncIcon">🔄</span> <span id="syncStatus">Đồng bộ (30s)</span>
+      </button>
+      <button data-tab="admin" id="btn-admin" class="pill-btn">🔒 Admin</button>
+    </nav>
+  </header>
+
+  <section id="filterBar" class="glass-panel filter-panel">
+    <div class="filter-label">
+      Bộ lọc dữ liệu <span class="filter-hint">(Tự động cập nhật Dashboard & Dữ liệu đã nhập)</span>
+    </div>
+    <div class="filter-controls">
+      <select id="filterYear" class="pill-select">
+        <option value="ALL">Tất cả năm</option>
+        <option value="2025">Năm 2025</option>
+        <option value="2026" selected>Năm 2026</option>
+      </select>
+
+      <select id="filterMonth" class="pill-select">
+        <option value="ALL">Tất cả tháng</option>
+        <option value="1">Tháng 1</option><option value="2">Tháng 2</option><option value="3">Tháng 3</option>
+        <option value="4">Tháng 4</option><option value="5">Tháng 5</option><option value="6">Tháng 6</option>
+        <option value="7">Tháng 7</option><option value="8">Tháng 8</option><option value="9">Tháng 9</option>
+        <option value="10">Tháng 10</option><option value="11">Tháng 11</option><option value="12">Tháng 12</option>
+      </select>
+
+      <input type="date" id="filterDate" class="pill-select" title="Lọc theo ngày cụ thể">
+
+      <select id="filterShift" class="pill-select">
+        <option value="ALL">Tất cả ca</option>
+        <option value="CA1">Ca 1 (Ngày)</option>
+        <option value="CA2">Ca 2 (Đêm)</option>
+        <option value="HC">Hành chính</option>
+      </select>
+
+      <select id="filterProcess" class="pill-select">
+        <option value="ALL">Tất cả công đoạn</option>
+      </select>
+
+      <button id="btnResetFilter" class="pill-reset-btn">Xóa lọc</button>
+    </div>
+  </section>
+
+  <main class="main-content">
+<!-- ==================== [KẾT THÚC HTML 1] ==================== -->
+<!-- ==================== [BẮT ĐẦU HTML 2: TAB 1 - DASHBOARD OEE] ==================== -->
+    <div id="tab-oee" class="tab-content active">
+      <div class="glass-panel kpi-wrapper">
+        <div class="kpi-grid-4">
+          <div class="kpi-subcard neon-card">
+            <div class="kpi-info">
+              <span class="kpi-title title-blue">OEE Trung Bình</span>
+              <span id="kpi-oee-target" class="kpi-sub">Target: 85%</span>
+              <div id="kpi-oee" class="kpi-val val-blue">0%</div>
+              <span id="kpi-total-loss" class="loss-badge loss-cyan">Total Loss: 0%</span>
+            </div>
+            <div id="ring-oee" class="kpi-ring ring-blue">0%</div>
+          </div>
+
+          <div class="kpi-subcard neon-card">
+            <div class="kpi-info">
+              <span class="kpi-title title-green">Availability (Sẵn sàng)</span>
+              <span class="kpi-sub">Thời gian chạy máy</span>
+              <div id="kpi-avail" class="kpi-val val-green">0%</div>
+              <span id="kpi-aloss" class="loss-badge loss-sky">A Loss: 0%</span>
+            </div>
+            <div id="ring-avail" class="kpi-ring ring-green">0%</div>
+          </div>
+
+          <div class="kpi-subcard neon-card">
+            <div class="kpi-info">
+              <span class="kpi-title title-purple">Performance (Hiệu suất)</span>
+              <span class="kpi-sub">Tốc độ thực tế</span>
+              <div id="kpi-perf" class="kpi-val val-purple">0%</div>
+              <span id="kpi-ploss" class="loss-badge loss-ocean">P Loss: 0%</span>
+            </div>
+            <div id="ring-perf" class="kpi-ring ring-purple">0%</div>
+          </div>
+
+          <div class="kpi-subcard neon-card">
+            <div class="kpi-info">
+              <span class="kpi-title title-orange">Quality (Chất lượng)</span>
+              <span class="kpi-sub">Tỷ lệ hàng đạt</span>
+              <div id="kpi-qual" class="kpi-val val-orange">0%</div>
+              <span id="kpi-qloss" class="loss-badge loss-navy">Q Loss: 0%</span>
+            </div>
+            <div id="ring-qual" class="kpi-ring ring-orange">0%</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="glass-panel chart-panel neon-card">
+        <div class="panel-header-row"><h3>📊 Phân Tích OEE Trung Bình Theo Loss Theo Ngày (OEE ➔ A Loss ➔ P Loss ➔ Q Loss)</h3></div>
+        <div class="chart-box"><canvas id="lossChart"></canvas></div>
+      </div>
+
+      <div class="glass-panel chart-panel neon-card">
+        <div class="panel-header-row"><h3>📈 Xu Hướng OEE Trung Bình (%) Theo Ngày vs Mục Tiêu</h3></div>
+        <div class="chart-box"><canvas id="oeeChart"></canvas></div>
+      </div>
+
+      <div class="glass-panel chart-panel neon-card">
+        <div class="panel-header-row" style="flex-wrap: wrap; gap: 10px;">
+          <h3>🏭 So Sánh OEE Trung Bình (%) Theo Các Công Đoạn vs Target</h3>
+          <div style="display: flex; flex-wrap: wrap; gap: 8px; align-items: center;">
+            <select id="procOeeYear" class="pill-select"><option value="ALL">Tất cả năm</option><option value="2025">2025</option><option value="2026" selected>2026</option></select>
+            <select id="procOeeMonth" class="pill-select"><option value="ALL">Tất cả tháng</option><option value="1">T1</option><option value="2">T2</option><option value="3">T3</option><option value="4">T4</option><option value="5">T5</option><option value="6">T6</option><option value="7">T7</option><option value="8">T8</option><option value="9">T9</option><option value="10">T10</option><option value="11">T11</option><option value="12">T12</option></select>
+            <input type="date" id="procOeeDate" class="pill-select" title="Lọc ngày riêng cho biểu đồ OEE công đoạn">
+            <button type="button" id="btnProcOeeSelect" class="pill-reset-btn">☑️ Công đoạn (Tất cả)</button>
+            <button type="button" id="btnProcOeeReset" class="del-btn" style="border-radius: 999px;">Xóa lọc</button>
+          </div>
+        </div>
+        <div id="procOeeMultiBox" style="display: none; flex-wrap: wrap; gap: 8px; padding: 12px; margin-bottom: 12px; border-radius: 12px; background: var(--subcard-bg); border: 1px solid var(--glass-border);"></div>
+        <div class="chart-box"><canvas id="procOeeChart"></canvas></div>
+      </div>
+
+      <div class="glass-panel table-panel">
+        <div class="table-responsive">
+          <table class="modern-table">
+            <thead>
+              <tr>
+                <th>Ngày</th><th>Ca</th><th>Công đoạn</th><th>Plan</th><th>Down</th>
+                <th>OEE (%)</th><th>A Loss</th><th>P Loss</th><th>Q Loss</th><th>Target</th>
+                <th>Đánh giá & Nguyên nhân</th><th>Gợi ý khắc phục & Liên kết</th>
+              </tr>
+            </thead>
+            <tbody id="table-oee"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+<!-- ==================== [KẾT THÚC HTML 2] ==================== -->
+<!-- ==================== [BẮT ĐẦU HTML 3: TAB 2 - DASHBOARD UPH] ==================== -->
+    <div id="tab-uph" class="tab-content" style="display: none;">
+      <div class="glass-panel kpi-wrapper">
+        <div class="kpi-grid-4">
+          <div class="kpi-subcard neon-card">
+            <div class="kpi-info">
+              <span class="kpi-title title-blue">UPH Thực Tế Trung Bình</span>
+              <span id="kpi-uph-target" class="kpi-sub">Target TB: 0 pcs/h</span>
+              <div id="kpi-uph" class="kpi-val val-blue">0</div>
+            </div>
+            <div id="ring-uph" class="kpi-ring ring-blue">0%</div>
+          </div>
+
+          <div class="kpi-subcard neon-card">
+            <div class="kpi-info">
+              <span class="kpi-title title-green">Tổng Sản Lượng Đạt (Good)</span>
+              <span class="kpi-sub">Sản phẩm đạt chuẩn</span>
+              <div id="kpi-good" class="kpi-val val-green">0</div>
+            </div>
+            <div id="ring-good" class="kpi-ring ring-green">0%</div>
+          </div>
+
+          <div class="kpi-subcard neon-card">
+            <div class="kpi-info">
+              <span class="kpi-title title-red">Tổng Sản Lượng Lỗi (NG)</span>
+              <span class="kpi-sub">Cần kiểm soát phế phẩm</span>
+              <div id="kpi-ng" class="kpi-val val-red">0</div>
+            </div>
+            <div id="ring-ng" class="kpi-ring ring-red">0%</div>
+          </div>
+
+          <div class="kpi-subcard neon-card">
+            <div class="kpi-info">
+              <span class="kpi-title title-orange">Tỉ Lệ Hư (NG Rate)</span>
+              <span id="kpi-ng-formula" class="kpi-sub">NG / (OK + NG)</span>
+              <div id="kpi-ng-rate" class="kpi-val val-orange">0%</div>
+            </div>
+            <div id="ring-ng-rate" class="kpi-ring ring-orange">0%</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="glass-panel chart-panel neon-card">
+        <div class="panel-header-row"><h3>📊 Xu Hướng UPH Trung Bình Theo Ngày vs Target UPH</h3></div>
+        <div class="chart-box"><canvas id="uphChart"></canvas></div>
+      </div>
+
+      <div class="glass-panel chart-panel neon-card">
+        <div class="panel-header-row" style="flex-wrap: wrap; gap: 10px;">
+          <h3>🏭 So Sánh UPH Trung Bình Theo Các Công Đoạn vs Target UPH (C/T)</h3>
+          <div style="display: flex; flex-wrap: wrap; gap: 8px; align-items: center;">
+            <select id="procUphYear" class="pill-select"><option value="ALL">Tất cả năm</option><option value="2025">2025</option><option value="2026" selected>2026</option></select>
+            <select id="procUphMonth" class="pill-select"><option value="ALL">Tất cả tháng</option><option value="1">T1</option><option value="2">T2</option><option value="3">T3</option><option value="4">T4</option><option value="5">T5</option><option value="6">T6</option><option value="7">T7</option><option value="8">T8</option><option value="9">T9</option><option value="10">T10</option><option value="11">T11</option><option value="12">T12</option></select>
+            <input type="date" id="procUphDate" class="pill-select" title="Lọc ngày riêng cho biểu đồ UPH công đoạn">
+            <button type="button" id="btnProcUphSelect" class="pill-reset-btn">☑️ Công đoạn (Tất cả)</button>
+            <button type="button" id="btnProcUphReset" class="del-btn" style="border-radius: 999px;">Xóa lọc</button>
+          </div>
+        </div>
+        <div id="procUphMultiBox" style="display: none; flex-wrap: wrap; gap: 8px; padding: 12px; margin-bottom: 12px; border-radius: 12px; background: var(--subcard-bg); border: 1px solid var(--glass-border);"></div>
+        <div class="chart-box"><canvas id="procUphChart"></canvas></div>
+      </div>
+
+      <div class="glass-panel table-panel">
+        <div class="table-responsive">
+          <table class="modern-table">
+            <thead>
+              <tr>
+                <th>Ngày</th><th>Ca</th><th>Công đoạn</th><th>Run Time</th><th>Hàng Đạt</th>
+                <th>Chuẩn CT</th><th>Tỷ lệ đạt</th><th>Cycle Time</th><th>UPH Thực tế</th>
+                <th>Target UPH</th><th>Đánh giá & Nguyên nhân</th><th>Gợi ý khắc phục & Liên kết</th>
+              </tr>
+            </thead>
+            <tbody id="table-uph"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+<!-- ==================== [KẾT THÚC HTML 3] ==================== -->
+<!-- ==================== [BẮT ĐẦU HTML 4: TAB DOWNTIME & TAB HÀNG HƯ CHUYÊN SÂU] ==================== -->
+    <div id="tab-downtime" class="tab-content" style="display: none;">
+      <div class="glass-panel kpi-wrapper">
+        <div class="kpi-grid-4">
+          <div class="kpi-subcard neon-card">
+            <div class="kpi-info">
+              <span class="kpi-title title-red">Tổng Dừng Ngoài Kế Hoạch</span>
+              <span id="dt-kpi-count" class="kpi-sub">0 lần dừng máy</span>
+              <div id="dt-kpi-total" class="kpi-val val-red">0p</div>
+            </div>
+            <div id="ring-dt-rate" class="kpi-ring ring-red">0%</div>
+          </div>
+
+          <div class="kpi-subcard neon-card">
+            <div class="kpi-info">
+              <span class="kpi-title title-blue">Tổng Plan Downtime</span>
+              <span class="kpi-sub">Dừng bảo trì / kế hoạch</span>
+              <div id="dt-kpi-plan" class="kpi-val val-blue">0p</div>
+            </div>
+            <div id="ring-dt-plan" class="kpi-ring ring-blue">0%</div>
+          </div>
+
+          <div class="kpi-subcard neon-card">
+            <div class="kpi-info">
+              <span class="kpi-title title-orange">Top 1 Mã Dừng Máy</span>
+              <span id="dt-kpi-top-name" class="kpi-sub">Chưa có dữ liệu</span>
+              <div id="dt-kpi-top-code" class="kpi-val val-orange">-</div>
+            </div>
+            <div id="ring-dt-top" class="kpi-ring ring-orange">0%</div>
+          </div>
+
+          <div class="kpi-subcard neon-card">
+            <div class="kpi-info">
+              <span class="kpi-title title-purple">TB Phút Dừng / Ca</span>
+              <span class="kpi-sub">Mức độ ảnh hưởng trung bình</span>
+              <div id="dt-kpi-avg" class="kpi-val val-purple">0p</div>
+            </div>
+            <div id="ring-dt-avail" class="kpi-ring ring-purple">100%</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="glass-panel chart-panel neon-card">
+        <div class="panel-header-row"><h3>📊 Biểu Đồ Pareto 80/20 Nguyên Nhân Dừng Máy (Phút Dừng & Tỷ Trọng Tích Lũy %)</h3></div>
+        <div class="chart-box"><canvas id="dtParetoChart"></canvas></div>
+      </div>
+
+      <div class="glass-panel table-panel neon-card">
+        <div class="panel-header-row"><h3>📋 Bảng Phân Tích Chi Tiết Từng Mã Dừng Máy & Hướng Xử Lý</h3></div>
+        <div class="table-responsive">
+          <table class="modern-table">
+            <thead>
+              <tr>
+                <th>Hạng</th><th>Mã Code</th><th>Tên Nguyên Nhân Dừng Máy</th><th>Số Lần</th>
+                <th>Tổng Thời Gian</th><th>Tỷ Trọng (%)</th><th>Tích Lũy (%)</th>
+                <th>Công Đoạn Ảnh Hưởng</th><th>Hành Động Khắc Phục</th>
+              </tr>
+            </thead>
+            <tbody id="table-dt-analysis"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <div id="tab-ng" class="tab-content" style="display: none;">
+      <div class="glass-panel kpi-wrapper">
+        <div class="kpi-grid-4">
+          <div class="kpi-subcard neon-card">
+            <div class="kpi-info">
+              <span class="kpi-title title-red">Tổng Sản Lượng Hư (NG)</span>
+              <span id="ng-kpi-total-all" class="kpi-sub">Trên tổng 0 sản phẩm</span>
+              <div id="ng-kpi-total" class="kpi-val val-red">0</div>
+            </div>
+            <div id="ring-ng-tab-rate" class="kpi-ring ring-red">0%</div>
+          </div>
+
+          <div class="kpi-subcard neon-card">
+            <div class="kpi-info">
+              <span class="kpi-title title-orange">Tỉ Lệ Hư Chung</span>
+              <span class="kpi-sub">NG / (OK + NG)</span>
+              <div id="ng-kpi-rate" class="kpi-val val-orange">0%</div>
+            </div>
+            <div id="ring-ng-tab-qual" class="kpi-ring ring-green">100%</div>
+          </div>
+
+          <div class="kpi-subcard neon-card">
+            <div class="kpi-info">
+              <span class="kpi-title title-purple">Top 1 Mã Lỗi Hư</span>
+              <span id="ng-kpi-top-name" class="kpi-sub">Chưa có dữ liệu</span>
+              <div id="ng-kpi-top-code" class="kpi-val val-purple">-</div>
+            </div>
+            <div id="ring-ng-tab-top" class="kpi-ring ring-purple">0%</div>
+          </div>
+
+          <div class="kpi-subcard neon-card">
+            <div class="kpi-info">
+              <span class="kpi-title title-blue">Số Loại Lỗi Phát Sinh</span>
+              <span class="kpi-sub">Đa dạng mã lỗi trong kỳ</span>
+              <div id="ng-kpi-types" class="kpi-val val-blue">0</div>
+            </div>
+            <div id="ring-ng-tab-types" class="kpi-ring ring-blue">0</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="glass-panel chart-panel neon-card">
+        <div class="panel-header-row"><h3>📊 Biểu Đồ Pareto 80/20 Phân Tích Hàng Hư (Số Lượng NG & Tỷ Trọng Tích Lũy %)</h3></div>
+        <div class="chart-box"><canvas id="ngParetoChart"></canvas></div>
+      </div>
+
+      <div class="glass-panel table-panel neon-card">
+        <div class="panel-header-row"><h3>📋 Bảng Phân Tích Chi Tiết Từng Mã Lỗi Hàng Hư & Biện Pháp Kiểm Soát</h3></div>
+        <div class="table-responsive">
+          <table class="modern-table">
+            <thead>
+              <tr>
+                <th>Hạng</th><th>Mã Lỗi NG</th><th>Tên Lỗi Chi Tiết</th><th>Số Ca Bị Lỗi</th>
+                <th>Tổng SL Hư (pcs)</th><th>Tỷ Trọng Lỗi (%)</th><th>Tích Lũy (%)</th>
+                <th>Công Đoạn Phát Sinh</th><th>Biện Pháp Kiểm Soát</th>
+              </tr>
+            </thead>
+            <tbody id="table-ng-analysis"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+<!-- ==================== [KẾT THÚC HTML 4] ==================== -->
+<!-- ==================== [BẮT ĐẦU HTML 5: TAB NHẬP LIỆU] ==================== -->
+    <div id="tab-input" class="tab-content" style="display: none;">
+      <form id="prodForm" class="modern-form full-container-form">
+        <div class="glass-panel section-box neon-card">
+          <div class="section-header-center">
+            <h3 class="section-title-highlight">📊 1. OUTPUT (SẢN LƯỢNG & THỜI GIAN CA)</h3>
+          </div>
+          <div class="form-row-3" style="margin-bottom: 16px;">
+            <div class="form-group">
+              <label>Ngày sản xuất</label>
+              <input type="date" id="inpDate" required class="modern-input">
+            </div>
+            <div class="form-group">
+              <label>Ca làm việc</label>
+              <select id="inpShift" class="modern-input">
+                <option value="CA1">Ca 1 (Ngày)</option>
+                <option value="CA2">Ca 2 (Đêm)</option>
+                <option value="HC">Hành chính</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label>Công đoạn</label>
+              <select id="inpProcess" required class="modern-input bold-input"></select>
+            </div>
+          </div>
+          <div class="table-responsive">
+            <table class="grid-input-table">
+              <thead>
+                <tr>
+                  <th>Thời gian bắt đầu</th>
+                  <th>Thời gian kết thúc</th>
+                  <th>Giải lao / Ăn cơm (phút)</th>
+                  <th>Số lượng OK (Output)</th>
+                  <th>Số lượng NG</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><input type="time" id="outStartTime" value="06:00" required class="modern-input"></td>
+                  <td><input type="time" id="outEndTime" value="14:30" required class="modern-input"></td>
+                  <td><input type="number" id="outBreakMin" min="0" value="30" required placeholder="VD: 30" class="modern-input"></td>
+                  <td><input type="number" id="inpGoodQty" min="0" required placeholder="VD: 1480" class="modern-input"></td>
+                  <td><input type="number" id="inpNgQty" min="0" required value="0" class="modern-input"></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="glass-panel section-box neon-card">
+          <div class="section-header-center">
+            <h3 class="section-title-highlight">⚠️ 2. CHI TIẾT NG (CODE LỖI & SỐ LƯỢNG)</h3>
+            <button type="button" id="btnAddNgRow" class="pill-reset-btn btn-corner-right">+ Thêm dòng NG</button>
+          </div>
+          <div class="table-responsive">
+            <table class="grid-input-table">
+              <thead>
+                <tr><th style="width: 100px;">STT</th><th>Code lỗi</th><th style="width: 240px;">Số lượng</th><th style="width: 90px;">Xóa</th></tr>
+              </thead>
+              <tbody id="ngDetailBody">
+                <tr><td class="row-label">NG1</td><td><select class="modern-input ng-code"></select></td><td><input type="number" min="0" placeholder="0" class="modern-input ng-qty"></td><td></td></tr>
+                <tr><td class="row-label">NG2</td><td><select class="modern-input ng-code"></select></td><td><input type="number" min="0" placeholder="0" class="modern-input ng-qty"></td><td></td></tr>
+                <tr><td class="row-label">NG3</td><td><select class="modern-input ng-code"></select></td><td><input type="number" min="0" placeholder="0" class="modern-input ng-qty"></td><td></td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="glass-panel section-box neon-card">
+          <div class="section-header-center">
+            <h3 class="section-title-highlight">⏱️ 3. DOWNTIME (DỪNG MÁY NGOÀI KẾ HOẠCH)</h3>
+            <button type="button" id="btnAddDtRow" class="pill-reset-btn btn-corner-right">+ Thêm Downtime</button>
+          </div>
+          <div class="table-responsive">
+            <table class="grid-input-table">
+              <thead>
+                <tr><th>Code dừng máy</th><th style="width: 200px;">Thời gian bắt đầu</th><th style="width: 200px;">Thời gian kết thúc</th><th style="width: 220px;">Giải lao / Ăn cơm (phút)</th><th style="width: 90px;">Xóa</th></tr>
+              </thead>
+              <tbody id="dtBody">
+                <tr><td><select class="modern-input dt-code"></select></td><td><input type="time" class="modern-input dt-start"></td><td><input type="time" class="modern-input dt-end"></td><td><input type="number" min="0" value="0" class="modern-input dt-break"></td><td></td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="glass-panel section-box neon-card">
+          <div class="section-header-center">
+            <h3 class="section-title-highlight">🗓️ 4. PLAN DOWNTIME (DỪNG THEO KẾ HOẠCH)</h3>
+            <button type="button" id="btnAddPlanDtRow" class="pill-reset-btn btn-corner-right">+ Thêm Plan Downtime</button>
+          </div>
+          <div class="table-responsive">
+            <table class="grid-input-table">
+              <thead>
+                <tr><th>Code kế hoạch</th><th style="width: 200px;">Thời gian bắt đầu</th><th style="width: 200px;">Thời gian kết thúc</th><th style="width: 220px;">Giải lao / Ăn cơm (phút)</th><th style="width: 90px;">Xóa</th></tr>
+              </thead>
+              <tbody id="planDtBody">
+                <tr><td><select class="modern-input pdt-code"></select></td><td><input type="time" class="modern-input pdt-start"></td><td><input type="time" class="modern-input pdt-end"></td><td><input type="number" min="0" value="0" class="modern-input pdt-break"></td><td></td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div style="display: flex; gap: 12px; margin-top: 4px;">
+          <button type="submit" id="btnSubmitProd" class="primary-neon-btn" style="flex: 1; padding: 14px; font-size: 15px;">
+            💾 Lưu & Đồng Bộ Lên Google Sheet
+          </button>
+          <button type="button" id="btnCancelEditProd" class="del-btn" style="display: none; padding: 14px 24px; border-radius: 999px; font-size: 15px;">
+            ❌ Thoát (Hủy sửa)
+          </button>
+        </div>
+      </form>
+    </div>
+<!-- ==================== [KẾT THÚC HTML 5] ==================== -->
+<!-- ==================== [BẮT ĐẦU KHUNG HTML 6: TAB 6 - QUẢN LÝ ADMIN 4 CỘT & ĐỔI MẬT KHẨU] ==================== -->
+    <div id="tab-admin" class="tab-content" style="display: none;">
+      <div class="full-container-form">
+        <div class="glass-panel neon-card" style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:12px;">
+          <div>
+            <h2 class="panel-title" style="margin:0; border:none; padding:0;">⚙️ Quản Lý Danh Mục Hệ Thống (Import Excel & Sửa Trực Tiếp)</h2>
+            <p class="kpi-sub">Nạp 3 file Excel hoặc thêm/sửa/xóa trực tiếp, sau đó bấm Lưu Toàn Bộ để đồng bộ lên Google Sheet</p>
+          </div>
+          <button type="button" id="btnSyncAllAdmin" class="primary-neon-btn">☁️ Lưu Toàn Bộ Lên Google Sheet</button>
+        </div>
+
+        <div class="glass-panel section-box neon-card">
+          <div class="section-header-center">
+            <h3 class="section-title-highlight">1. DANH MỤC CÔNG ĐOẠN & ĐỊNH MỨC</h3>
+            <div class="btn-corner-right" style="display:flex; gap:8px;">
+              <button type="button" id="btnClearProc" class="del-btn" style="border-radius:999px; padding:7px 14px;">🗑️ Xóa Tất Cả</button>
+              <label class="excel-upload-btn">📂 Load Excel Công Đoạn<input type="file" id="excelProcInput" accept=".xlsx, .xls, .csv" hidden></label>
+            </div>
+          </div>
+          <div class="admin-add-row">
+            <input type="text" id="admProcess" placeholder="Công đoạn (VD: Punching (Lumbar))" class="modern-input">
+            <input type="number" step="0.1" id="admCycle" placeholder="Cycle time (giây)" class="modern-input">
+            <input type="number" id="admUPH" placeholder="UPH chuẩn" class="modern-input">
+            <input type="number" id="admOEE" value="85" placeholder="Target OEE (%)" class="modern-input">
+            <button type="button" id="btnAddAdmin" class="primary-neon-btn">+ Thêm Công Đoạn</button>
+          </div>
+          <div class="table-responsive" style="max-height: 260px; overflow-y: auto;">
+            <table class="modern-table">
+              <thead><tr><th>Công đoạn</th><th>Cycle time (s)</th><th>UPH</th><th>Target OEE (%)</th><th>Xóa</th></tr></thead>
+              <tbody id="table-admin"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="glass-panel section-box neon-card">
+          <div class="section-header-center">
+            <h3 class="section-title-highlight">2. DANH MỤC CODE NG, NGUYÊN NHÂN & KHẮC PHỤC</h3>
+            <div class="btn-corner-right" style="display:flex; gap:8px;">
+              <button type="button" id="btnClearNG" class="del-btn" style="border-radius:999px; padding:7px 14px;">🗑️ Xóa Tất Cả</button>
+              <label class="excel-upload-btn">📂 Load Excel Code NG (4 cột)<input type="file" id="excelNGInput" accept=".xlsx, .xls, .csv" hidden></label>
+            </div>
+          </div>
+          <div class="admin-add-row" style="margin-bottom: 14px;">
+            <input type="text" id="admNgCode" placeholder="Code NG (VD: PU1)" class="modern-input">
+            <input type="text" id="admNgName" placeholder="Tên lỗi (VD: Dập không đứt)" class="modern-input">
+            <input type="text" id="admNgCause" placeholder="Nguyên nhân (VD: Dao dập bị cùn)" class="modern-input">
+            <input type="text" id="admNgAction" placeholder="Khắc phục (VD: Thay lưỡi dao)" class="modern-input">
+            <button type="button" id="btnAddNG" class="primary-neon-btn">+ Thêm Code NG</button>
+          </div>
+          <div class="table-responsive" style="max-height: 300px; overflow-y: auto;">
+            <table class="modern-table">
+              <thead>
+                <tr>
+                  <th style="width:120px;">Code NG</th>
+                  <th style="width:220px;">Tên lỗi</th>
+                  <th>Nguyên nhân</th>
+                  <th>Khắc phục</th>
+                  <th style="width:80px;">Xóa</th>
+                </tr>
+              </thead>
+              <tbody id="table-admin-ng"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="glass-panel section-box neon-card">
+          <div class="section-header-center">
+            <h3 class="section-title-highlight">3. DANH MỤC CODE DỪNG MÁY (DOWNTIME)</h3>
+            <div class="btn-corner-right" style="display:flex; gap:8px;">
+              <button type="button" id="btnClearDT" class="del-btn" style="border-radius:999px; padding:7px 14px;">🗑️ Xóa Tất Cả</button>
+              <label class="excel-upload-btn">📂 Load Excel Dừng Máy<input type="file" id="excelDTInput" accept=".xlsx, .xls, .csv" hidden></label>
+            </div>
+          </div>
+          <div class="form-row-3" style="margin-bottom: 14px;">
+            <input type="text" id="admDtCode" placeholder="Code dừng máy (VD: PU1)" class="modern-input">
+            <input type="text" id="admDtName" placeholder="Tên lỗi (VD: Dập không đứt)" class="modern-input">
+            <button type="button" id="btnAddDT" class="primary-neon-btn">+ Thêm Code Dừng Máy</button>
+          </div>
+          <div class="table-responsive" style="max-height: 260px; overflow-y: auto;">
+            <table class="modern-table">
+              <thead><tr><th style="width:160px;">Code dừng máy</th><th>Tên lỗi</th><th style="width:90px;">Xóa</th></tr></thead>
+              <tbody id="table-admin-dt"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="glass-panel section-box neon-card">
+          <div class="section-header-center">
+            <h3 class="section-title-highlight">4. ĐỔI MẬT KHẨU QUẢN LÝ (TAB ADMIN & SỬA/XÓA DỮ LIỆU)</h3>
+          </div>
+          <div class="admin-add-row">
+            <input type="password" id="admOldPass" placeholder="Mật khẩu hiện tại (Mặc định: 1234)" class="modern-input">
+            <input type="password" id="admNewPass" placeholder="Mật khẩu mới (ít nhất 4 ký tự)" class="modern-input">
+            <input type="password" id="admConfirmPass" placeholder="Nhập lại mật khẩu mới" class="modern-input">
+            <button type="button" id="btnSaveNewPass" class="primary-neon-btn" style="grid-column: span 2;">🔑 Cập Nhật Mật Khẩu Mới</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </main>
+</div>
+<!-- ==================== [KẾT THÚC KHUNG HTML 6] ==================== -->
+<!-- ==================== [BẮT ĐẦU HTML 7: TAB ADMIN & POPUP KẾ HOẠCH HÀNH ĐỘNG] ==================== -->
+    <div id="tab-admin" class="tab-content" style="display: none;">
+      <div class="full-container-form">
+        <div class="glass-panel neon-card" style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:12px;">
+          <div>
+            <h2 class="panel-title" style="margin:0; border:none; padding:0;">⚙️ Quản Lý Danh Mục Hệ Thống (Import Excel & Sửa Trực Tiếp)</h2>
+            <p class="kpi-sub">Nạp 3 file Excel hoặc thêm/sửa/xóa trực tiếp, sau đó bấm Lưu Toàn Bộ để đồng bộ lên Google Sheet</p>
+          </div>
+          <button type="button" id="btnSyncAllAdmin" class="primary-neon-btn">☁️ Lưu Toàn Bộ Lên Google Sheet</button>
+        </div>
+
+        <div class="glass-panel section-box neon-card">
+          <div class="section-header-center">
+            <h3 class="section-title-highlight">1. DANH MỤC CÔNG ĐOẠN & ĐỊNH MỨC</h3>
+            <div class="btn-corner-right" style="display:flex; gap:8px;">
+              <button type="button" id="btnClearProc" class="del-btn" style="border-radius:999px; padding:7px 14px;">🗑️ Xóa Tất Cả</button>
+              <label class="excel-upload-btn">📂 Load Excel Công Đoạn<input type="file" id="excelProcInput" accept=".xlsx, .xls, .csv" hidden></label>
+            </div>
+          </div>
+          <div class="admin-add-row">
+            <input type="text" id="admProcess" placeholder="Công đoạn (VD: Punching (Lumbar))" class="modern-input">
+            <input type="number" step="0.1" id="admCycle" placeholder="Cycle time (giây)" class="modern-input">
+            <input type="number" id="admUPH" placeholder="UPH chuẩn" class="modern-input">
+            <input type="number" id="admOEE" value="85" placeholder="Target OEE (%)" class="modern-input">
+            <button type="button" id="btnAddAdmin" class="primary-neon-btn">+ Thêm Công Đoạn</button>
+          </div>
+          <div class="table-responsive" style="max-height: 260px; overflow-y: auto;">
+            <table class="modern-table">
+              <thead><tr><th>Công đoạn</th><th>Cycle time (s)</th><th>UPH</th><th>Target OEE (%)</th><th>Xóa</th></tr></thead>
+              <tbody id="table-admin"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="glass-panel section-box neon-card">
+          <div class="section-header-center">
+            <h3 class="section-title-highlight">2. DANH MỤC CODE NG & TÊN LỖI</h3>
+            <div class="btn-corner-right" style="display:flex; gap:8px;">
+              <button type="button" id="btnClearNG" class="del-btn" style="border-radius:999px; padding:7px 14px;">🗑️ Xóa Tất Cả</button>
+              <label class="excel-upload-btn">📂 Load Excel Code NG<input type="file" id="excelNGInput" accept=".xlsx, .xls, .csv" hidden></label>
+            </div>
+          </div>
+          <div class="form-row-3" style="margin-bottom: 14px;">
+            <input type="text" id="admNgCode" placeholder="Code NG (VD: A1)" class="modern-input">
+            <input type="text" id="admNgName" placeholder="Tên lỗi (VD: Sự cố thiết bị)" class="modern-input">
+            <button type="button" id="btnAddNG" class="primary-neon-btn">+ Thêm Code NG</button>
+          </div>
+          <div class="table-responsive" style="max-height: 260px; overflow-y: auto;">
+            <table class="modern-table">
+              <thead><tr><th style="width:160px;">Code NG</th><th>Tên lỗi</th><th style="width:90px;">Xóa</th></tr></thead>
+              <tbody id="table-admin-ng"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="glass-panel section-box neon-card">
+          <div class="section-header-center">
+            <h3 class="section-title-highlight">3. DANH MỤC CODE DỪNG MÁY (DOWNTIME)</h3>
+            <div class="btn-corner-right" style="display:flex; gap:8px;">
+              <button type="button" id="btnClearDT" class="del-btn" style="border-radius:999px; padding:7px 14px;">🗑️ Xóa Tất Cả</button>
+              <label class="excel-upload-btn">📂 Load Excel Dừng Máy<input type="file" id="excelDTInput" accept=".xlsx, .xls, .csv" hidden></label>
+            </div>
+          </div>
+          <div class="form-row-3" style="margin-bottom: 14px;">
+            <input type="text" id="admDtCode" placeholder="Code dừng máy (VD: PU1)" class="modern-input">
+            <input type="text" id="admDtName" placeholder="Tên lỗi (VD: Dập không đứt)" class="modern-input">
+            <button type="button" id="btnAddDT" class="primary-neon-btn">+ Thêm Code Dừng Máy</button>
+          </div>
+          <div class="table-responsive" style="max-height: 260px; overflow-y: auto;">
+            <table class="modern-table">
+              <thead><tr><th style="width:160px;">Code dừng máy</th><th>Tên lỗi</th><th style="width:90px;">Xóa</th></tr></thead>
+              <tbody id="table-admin-dt"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="glass-panel section-box neon-card">
+          <div class="section-header-center">
+            <h3 class="section-title-highlight">4. ĐỔI MẬT KHẨU QUẢN LÝ (TAB ADMIN & SỬA/XÓA DỮ LIỆU)</h3>
+          </div>
+          <div class="admin-add-row">
+            <input type="password" id="admOldPass" placeholder="Mật khẩu hiện tại (Mặc định: 1234)" class="modern-input">
+            <input type="password" id="admNewPass" placeholder="Mật khẩu mới (ít nhất 4 ký tự)" class="modern-input">
+            <input type="password" id="admConfirmPass" placeholder="Nhập lại mật khẩu mới" class="modern-input">
+            <button type="button" id="btnSaveNewPass" class="primary-neon-btn" style="grid-column: span 2;">🔑 Cập Nhật Mật Khẩu Mới</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </main>
+</div>
+
+<div id="actionPlanModal" class="ap-modal-overlay" style="display: none;">
+  <div class="glass-panel ap-modal-box neon-card">
+    <div class="ap-modal-header">
+      <div>
+        <h3 id="apModalTitle" class="ap-modal-title">💡 Phân Tích Nguyên Nhân & Việc Cần Làm Để Đạt Target</h3>
+        <p id="apModalSub" class="kpi-sub">Chi tiết chẩn đoán tổn thất A / P / Q và hành động khắc phục</p>
+      </div>
+      <button type="button" id="btnCloseApModal" class="del-btn" style="border-radius: 999px; padding: 7px 14px;">✖ Đóng</button>
+    </div>
+    <div id="apModalBody" class="ap-modal-body"></div>
+    <div class="ap-modal-footer">
+      <button type="button" id="btnApSendFeedback" class="primary-neon-btn">📨 Chuyển Kế Hoạch Sang Tab Phản Hồi</button>
+      <button type="button" id="btnApViewRecords" class="pill-reset-btn">📋 Xem Dữ Liệu Ca Này</button>
+    </div>
+  </div>
+</div>
+<!-- ==================== [KẾT THÚC HTML 7] ==================== -->
+<!-- ==================== [BẮT ĐẦU KHUNG HTML 8: TAB DOWNTIME & HÀNG HƯ NÂNG CAO] ==================== -->
+    <div id="tab-downtime" class="tab-content" style="display: none;">
+      <div class="glass-panel kpi-wrapper">
+        <div class="kpi-grid-4">
+          <div class="kpi-subcard neon-card">
+            <div class="kpi-info">
+              <span class="kpi-title title-red">Tổng Dừng Ngoài Kế Hoạch</span>
+              <span id="dt-kpi-count" class="kpi-sub">0 lần dừng máy</span>
+              <div id="dt-kpi-total" class="kpi-val val-red">0p</div>
+            </div>
+            <div id="ring-dt-rate" class="kpi-ring ring-red">0%</div>
+          </div>
+
+          <div class="kpi-subcard neon-card">
+            <div class="kpi-info">
+              <span class="kpi-title title-blue">Tổng Plan Downtime</span>
+              <span class="kpi-sub">Dừng bảo trì / kế hoạch</span>
+              <div id="dt-kpi-plan" class="kpi-val val-blue">0p</div>
+            </div>
+            <div id="ring-dt-plan" class="kpi-ring ring-blue">0%</div>
+          </div>
+
+          <div class="kpi-subcard neon-card">
+            <div class="kpi-info">
+              <span class="kpi-title title-orange">Top 1 Mã Dừng Máy</span>
+              <span id="dt-kpi-top-name" class="kpi-sub">Chưa có dữ liệu</span>
+              <div id="dt-kpi-top-code" class="kpi-val val-orange">-</div>
+            </div>
+            <div id="ring-dt-top" class="kpi-ring ring-orange">0%</div>
+          </div>
+
+          <div class="kpi-subcard neon-card">
+            <div class="kpi-info">
+              <span class="kpi-title title-purple">TB Phút Dừng / Ca</span>
+              <span class="kpi-sub">Mức độ ảnh hưởng trung bình</span>
+              <div id="dt-kpi-avg" class="kpi-val val-purple">0p</div>
+            </div>
+            <div id="ring-dt-avail" class="kpi-ring ring-purple">100%</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="pareto-grid-2">
+        <div class="glass-panel chart-panel neon-card" style="margin-top:0;">
+          <div class="panel-header-row"><h3>📊 Pareto 80/20 Nguyên Nhân Dừng Máy</h3></div>
+          <div class="chart-box"><canvas id="dtParetoChart"></canvas></div>
+        </div>
+        <div class="glass-panel chart-panel neon-card" style="margin-top:0;">
+          <div class="panel-header-row"><h3>🏭 Top Công Đoạn Dừng Máy Nhiều Nhất (Phút)</h3></div>
+          <div class="chart-box"><canvas id="dtProcBarChart"></canvas></div>
+        </div>
+      </div>
+
+      <div class="glass-panel table-panel neon-card">
+        <div class="panel-header-row" style="flex-wrap:wrap; gap:10px;">
+          <h3>📋 Bảng Phân Tích Chi Tiết Mã Dừng Máy & Cảnh Báo Lặp Lại</h3>
+          <button type="button" id="btnExportDtAnalysis" class="pill-reset-btn">📥 Xuất Excel Downtime</button>
+        </div>
+        <div class="table-responsive">
+          <table class="modern-table">
+            <thead>
+              <tr>
+                <th>Hạng</th>
+                <th>Mã Code</th>
+                <th>Tên Nguyên Nhân Dừng Máy</th>
+                <th>Số Lần & Cảnh Báo</th>
+                <th>Tổng Thời Gian</th>
+                <th>Tỷ Trọng (%)</th>
+                <th>Tích Lũy (%)</th>
+                <th>Công Đoạn Ảnh Hưởng</th>
+                <th>Hành Động Khắc Phục</th>
+              </tr>
+            </thead>
+            <tbody id="table-dt-analysis"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <div id="tab-ng" class="tab-content" style="display: none;">
+      <div class="glass-panel kpi-wrapper">
+        <div class="kpi-grid-4">
+          <div class="kpi-subcard neon-card">
+            <div class="kpi-info">
+              <span class="kpi-title title-red">Tổng Sản Lượng Hư (NG)</span>
+              <span id="ng-kpi-total-all" class="kpi-sub">Trên tổng 0 sản phẩm</span>
+              <div id="ng-kpi-total" class="kpi-val val-red">0</div>
+            </div>
+            <div id="ring-ng-tab-rate" class="kpi-ring ring-red">0%</div>
+          </div>
+
+          <div class="kpi-subcard neon-card">
+            <div class="kpi-info">
+              <span class="kpi-title title-orange">Tỉ Lệ Hư Chung</span>
+              <span class="kpi-sub">NG / (OK + NG)</span>
+              <div id="ng-kpi-rate" class="kpi-val val-orange">0%</div>
+            </div>
+            <div id="ring-ng-tab-qual" class="kpi-ring ring-green">100%</div>
+          </div>
+
+          <div class="kpi-subcard neon-card">
+            <div class="kpi-info">
+              <span class="kpi-title title-purple">Top 1 Mã Lỗi Hư</span>
+              <span id="ng-kpi-top-name" class="kpi-sub">Chưa có dữ liệu</span>
+              <div id="ng-kpi-top-code" class="kpi-val val-purple">-</div>
+            </div>
+            <div id="ring-ng-tab-top" class="kpi-ring ring-purple">0%</div>
+          </div>
+
+          <div class="kpi-subcard neon-card">
+            <div class="kpi-info">
+              <span class="kpi-title title-blue">Số Loại Lỗi Phát Sinh</span>
+              <span class="kpi-sub">Đa dạng mã lỗi trong kỳ</span>
+              <div id="ng-kpi-types" class="kpi-val val-blue">0</div>
+            </div>
+            <div id="ring-ng-tab-types" class="kpi-ring ring-blue">0</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="pareto-grid-2">
+        <div class="glass-panel chart-panel neon-card" style="margin-top:0;">
+          <div class="panel-header-row"><h3>📊 Pareto 80/20 Phân Tích Hàng Hư (NG)</h3></div>
+          <div class="chart-box"><canvas id="ngParetoChart"></canvas></div>
+        </div>
+        <div class="glass-panel chart-panel neon-card" style="margin-top:0;">
+          <div class="panel-header-row"><h3>🏭 Top Công Đoạn Có Tỉ Lệ Hàng Hư Cao (%)</h3></div>
+          <div class="chart-box"><canvas id="ngProcBarChart"></canvas></div>
+        </div>
+      </div>
+
+      <div class="glass-panel table-panel neon-card">
+        <div class="panel-header-row" style="flex-wrap:wrap; gap:10px;">
+          <h3>📋 Bảng Phân Tích Chi Tiết Mã Lỗi Hàng Hư & Cảnh Báo QC</h3>
+          <button type="button" id="btnExportNgAnalysis" class="pill-reset-btn">📥 Xuất Excel Hàng Hư</button>
+        </div>
+        <div class="table-responsive">
+          <table class="modern-table">
+            <thead>
+              <tr>
+                <th>Hạng</th>
+                <th>Mã Lỗi NG</th>
+                <th>Tên Lỗi Chi Tiết</th>
+                <th>Số Ca & Cảnh Báo</th>
+                <th>Tổng SL Hư (pcs)</th>
+                <th>Tỷ Trọng Lỗi (%)</th>
+                <th>Tích Lũy (%)</th>
+                <th>Công Đoạn Phát Sinh</th>
+                <th>Biện Pháp Kiểm Soát</th>
+              </tr>
+            </thead>
+            <tbody id="table-ng-analysis"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+<!-- ==================== [KẾT THÚC KHUNG HTML 8] ==================== -->
+    <script src='https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js'></script>
+<script src='https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js'></script><script  src="./script.js"></script>
+
+  </body>
+  
+</html>
