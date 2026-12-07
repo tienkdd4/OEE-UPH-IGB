@@ -3481,3 +3481,65 @@ window.openGlobalAnomalyModal = function(anomaliesList) {
   validateAllRows(true);
 })();
 // ==================== [KẾT THÚC KHUNG JS 15] ====================
+// ==================== [BẮT ĐẦU KHUNG JS FIX: SỬA CHUYỂN TAB MOBILE, XÓA CACHE CŨ & TẢI NHANH] ====================
+(function fixMobileTabsAndPurgeOldCache() {
+  // 1. Gắn lại sự kiện chuyển Tab an toàn cho cả chuột máy tính & cảm ứng điện thoại
+  function bindMobileSafeTabs() {
+    document.querySelectorAll('.pill-btn[data-tab]').forEach(btn => {
+      const freshBtn = btn.cloneNode(true);
+      btn.parentNode.replaceChild(freshBtn, btn);
+
+      const switchTabHandler = function(e) {
+        if (e) e.preventDefault();
+        const tabName = this.getAttribute('data-tab');
+        if (!tabName) return;
+        if (tabName === 'admin' && typeof verifyEditPassword === 'function' && !verifyEditPassword()) return;
+
+        const targetEl = document.getElementById('tab-' + tabName);
+        if (!targetEl) return;
+
+        document.querySelectorAll('.tab-content').forEach(el => { el.style.display = 'none'; });
+        document.querySelectorAll('.pill-btn').forEach(el => { el.classList.remove('active'); });
+
+        targetEl.style.display = 'block';
+        this.classList.add('active');
+
+        const filterBar = document.getElementById('filterBar');
+        if (filterBar) {
+          filterBar.style.display = Array.of('oee', 'uph', 'downtime', 'ng', 'records').includes(tabName) ? 'flex' : 'none';
+        }
+        if (typeof applyFilters === 'function') applyFilters();
+      };
+
+      freshBtn.addEventListener('click', switchTabHandler);
+    });
+  }
+
+  // 2. Xóa sạch cache dữ liệu cũ chứa tên công đoạn kèm ngoặc đơn "(Lumbar)" nếu đã chuyển sang chuẩn mới
+  try {
+    const rawCache = localStorage.getItem('oee_dashboard_cache_v1');
+    if (rawCache && rawCache.includes('Punching (Lumbar)')) {
+      localStorage.removeItem('oee_dashboard_cache_v1');
+      if (Array.isArray(window.adminData)) {
+        window.adminData = window.adminData.filter(x => !String(x.Process || '').includes('(Lumbar)'));
+      }
+    }
+  } catch (err) {}
+
+  // 3. Đảm bảo nút Đồng bộ xóa cache cũ & tải lại dữ liệu mới nhất ngay lập tức
+  const syncBtn = document.getElementById('btnSyncNow');
+  if (syncBtn) {
+    syncBtn.onclick = function() {
+      try { localStorage.removeItem('oee_dashboard_cache_v1'); } catch (e) {}
+      window.isEditingAdmin = false;
+      window.lastDataSnapshot = '';
+      if (typeof fetchAllData === 'function') fetchAllData(true);
+    };
+  }
+
+  // Chạy ngay lập tức
+  bindMobileSafeTabs();
+  if (typeof populateDropdowns === 'function') populateDropdowns();
+  if (typeof applyFilters === 'function') applyFilters();
+})();
+// ==================== [KẾT THÚC KHUNG JS FIX] ====================
