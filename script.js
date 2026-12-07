@@ -2191,34 +2191,34 @@ function syncKpiDonutsAndNeonAlerts() {
   setAlert('kpi-ng-rate', ngLvl);
 }
 // ==================== [KẾT THÚC KHUNG JS 11B-1] ====================
-// ==================== [BẮT ĐẦU KHUNG JS 11B-2A: CẤU HÌNH MÀU & GRADIENT BIỂU ĐỒ] ====================
+// ==================== [BẮT ĐẦU KHUNG JS 11B-2A: PHONG CÁCH PHẲNG CHUẨN GOOGLE] ====================
 (function unifyGlobalChartsLook() {
-  const BLUE_4_PALETTE = Array.of('#3cd6d6', '#35c0ec', '#288bd1', '#144f82');
-  const GREEN_NEON_PALETTE = Array.of('#00ff88', '#10b981', '#34d399', '#6ee7b7', '#2dd4bf', '#a7f3d0');
-  const GREEN_NEON_TRACK = Array.of('rgba(0, 255, 136, 0.14)', 'rgba(16, 185, 129, 0.14)', 'rgba(52, 211, 153, 0.14)', 'rgba(110, 231, 183, 0.14)');
+  // Bảng màu phẳng chuẩn Google Material
+  const GOOGLE_BLUE_PALETTE = Array.of('#1a73e8', '#4285f4', '#669df6', '#8ab4f8', '#aecbfa', '#d2e3fc');
+  const GOOGLE_GREEN_PALETTE = Array.of('#1e8e3e', '#34a853', '#5bb974', '#81c995', '#a8dab5', '#ceead6');
+  const GOOGLE_TRACK_COLOR = 'rgba(138, 180, 248, 0.12)';
 
   if (typeof Chart === 'undefined') return;
-  Chart.defaults.font.family = "'Plus Jakarta Sans', 'Segoe UI', sans-serif";
+  Chart.defaults.font.family = "'Plus Jakarta Sans', 'Roboto', 'Segoe UI', sans-serif";
 
   Chart.register({
     id: 'globalChartPolish',
     beforeUpdate(chart) {
       const isDark = document.body.classList.contains('dark-mode');
       const id = chart.canvas?.id;
-      const textColor = isDark ? '#ffffff' : '#334155';
-      const axisColor = isDark ? 'rgba(255, 255, 255, 0.25)' : 'rgba(24, 26, 51, 0.25)';
-      const ctx = chart.ctx;
-      const area = chart.chartArea;
-      const paretoLineColor = isDark ? '#c084fc' : '#7c3aed';
+      const textColor = isDark ? '#e8eaed' : '#3c4043';
+      const subTextColor = isDark ? '#9aa0a6' : '#5f6368';
+      const axisColor = isDark ? 'rgba(232, 234, 237, 0.16)' : 'rgba(60, 64, 67, 0.18)';
+      const paretoLineColor = isDark ? '#fbbc04' : '#f29900';
 
       if (chart.options?.scales) {
         Object.values(chart.options.scales).forEach(sc => {
-          if (sc.ticks) sc.ticks.color = isDark ? '#9ca3af' : textColor;
+          if (sc.ticks) sc.ticks.color = subTextColor;
           if (sc.grid) sc.grid.display = false;
           if (sc.border) {
             sc.border.display = true;
             sc.border.color = axisColor;
-            sc.border.width = 1.4;
+            sc.border.width = 1;
           }
         });
       }
@@ -2229,195 +2229,135 @@ function syncKpiDonutsAndNeonAlerts() {
           ...chart.options.plugins.legend.labels,
           color: textColor,
           usePointStyle: true,
+          pointStyle: 'rectRounded',
           padding: 16,
-          font: { weight: '700', size: 12 }
+          font: { weight: '600', size: 12 }
         };
       }
 
-      // 1. Biểu đồ cột xếp chồng OEE & Loss (#lossChart) trên nền trắng (Light) & nền tối (Dark)
+      // 1. Biểu đồ cột xếp chồng OEE & Loss (#lossChart): Màu phẳng Google chuẩn sắc nét
       if (id === 'lossChart' && chart.data.datasets.length >= 4) {
-        chart.data.datasets.at(0).backgroundColor = isDark ? '#20e3b2' : '#00798c'; // OEE Đạt
-        chart.data.datasets.at(1).backgroundColor = '#ff6b00'; // A Loss
-        chart.data.datasets.at(2).backgroundColor = '#181b38'; // P Loss
-        chart.data.datasets.at(3).backgroundColor = isDark ? '#00798c' : '#20c997'; // Q Loss
+        chart.data.datasets.at(0).backgroundColor = isDark ? '#34a853' : '#1e8e3e'; // OEE Đạt (Google Green)
+        chart.data.datasets.at(1).backgroundColor = isDark ? '#f28b82' : '#d93025'; // A Loss (Google Red)
+        chart.data.datasets.at(2).backgroundColor = isDark ? '#fdd663' : '#f9ab00'; // P Loss (Google Yellow)
+        chart.data.datasets.at(3).backgroundColor = isDark ? '#8ab4f8' : '#1a73e8'; // Q Loss (Google Blue)
 
-        chart.data.datasets.forEach((ds, idx) => {
-          ds.borderColor = isDark ? (idx === 0 ? '#67f2f2' : 'rgba(255, 255, 255, 0.25)') : 'rgba(255, 255, 255, 0.8)';
-          ds.borderWidth = 1.2;
-          ds.borderRadius = 6;
+        chart.data.datasets.forEach(ds => {
+          ds.borderColor = 'transparent';
+          ds.borderWidth = 0;
+          ds.borderRadius = 3;
         });
       }
 
+      // 2. Biểu đồ cột So sánh OEE Công đoạn (#procOeeChart): Phẳng tối giản chuẩn Google
       if (id === 'procOeeChart' && chart.data.datasets.length >= 2) {
         const actualDs = chart.data.datasets.at(0);
         const targetDs = chart.data.datasets.at(1);
         actualDs.backgroundColor = actualDs.data.map((val, i) => {
           const t = Number(targetDs.data.at(i) || 85);
-          if (!val || val <= 0) return 'rgba(148, 163, 184, 0.35)';
-          return Number(val) >= t ? '#00798c' : '#ff6b00';
+          if (!val || val <= 0) return isDark ? 'rgba(154, 160, 166, 0.25)' : 'rgba(95, 99, 104, 0.2)';
+          return Number(val) >= t ? (isDark ? '#8ab4f8' : '#1a73e8') : (isDark ? '#f28b82' : '#d93025');
         });
+        actualDs.borderColor = 'transparent';
+        actualDs.borderWidth = 0;
+        actualDs.borderRadius = 4;
+
+        targetDs.borderColor = isDark ? '#9aa0a6' : '#5f6368';
+        targetDs.borderWidth = 1.5;
       }
 
+      // 3. Biểu đồ Pareto Downtime & Hàng Hư
       if (id === 'dtParetoChart' || id === 'ngParetoChart') {
         if (!chart.options.layout) chart.options.layout = {};
         chart.options.layout.padding = { top: 28, left: 8, right: 12, bottom: 4 };
         const barDs = chart.data.datasets.at(0);
         const lineDs = chart.data.datasets.at(1);
         if (barDs) {
-          barDs.backgroundColor = barDs.data.map((_, i) => BLUE_4_PALETTE.at(i % BLUE_4_PALETTE.length));
-          barDs.borderRadius = 8;
+          barDs.backgroundColor = barDs.data.map((_, i) => GOOGLE_BLUE_PALETTE.at(i % GOOGLE_BLUE_PALETTE.length));
+          barDs.borderColor = 'transparent';
+          barDs.borderWidth = 0;
+          barDs.borderRadius = 4;
           barDs.order = 2;
         }
         if (lineDs) {
           lineDs.borderColor = paretoLineColor;
           lineDs.backgroundColor = paretoLineColor;
-          lineDs.pointBackgroundColor = isDark ? '#e879f9' : '#7c3aed';
-          lineDs.pointBorderColor = isDark ? '#111216' : '#ffffff';
+          lineDs.pointBackgroundColor = paretoLineColor;
+          lineDs.pointBorderColor = isDark ? '#15161b' : '#ffffff';
           lineDs.pointBorderWidth = 2;
-          lineDs.pointRadius = 6;
+          lineDs.pointRadius = 4.5;
+          lineDs.borderWidth = 2.5;
           lineDs.order = 1;
         }
         if (chart.options.scales?.y1?.ticks) chart.options.scales.y1.ticks.color = paretoLineColor;
       }
 
+      // 4. Biểu đồ cột ngang Top Công Đoạn
       if (id === 'dtProcBarChart' || id === 'ngProcBarChart') {
         const barDs = chart.data.datasets.at(0);
         if (barDs) {
-          barDs.backgroundColor = isDark
-            ? barDs.data.map((_, i) => GREEN_NEON_PALETTE.at(i % GREEN_NEON_PALETTE.length))
-            : Array.of('#059669', '#10b981', '#34d399', '#0284c7');
-          barDs.borderRadius = 8;
+          barDs.backgroundColor = barDs.data.map((_, i) => GOOGLE_GREEN_PALETTE.at(i % GOOGLE_GREEN_PALETTE.length));
+          barDs.borderColor = 'transparent';
+          barDs.borderWidth = 0;
+          barDs.borderRadius = 4;
         }
       }
 
-      // 2. Biểu đồ đường (UPH theo ngày, OEE theo ngày, UPH công đoạn): Cyan Neon (#1cf4f4) & Tím Neon (#8b5cf6)
+      // 5. Biểu đồ đường (UPH, OEE)
       if (id === 'oeeChart' || id === 'uphChart' || id === 'procUphChart') {
         const ds0 = chart.data.datasets.at(0);
         const ds1 = chart.data.datasets.at(1);
-
-        let cyanFill = isDark ? 'rgba(28, 244, 244, 0.22)' : 'rgba(0, 121, 140, 0.14)';
-        let purpleFill = isDark ? 'rgba(139, 92, 246, 0.2)' : 'rgba(124, 58, 237, 0.08)';
-
-        if (area && isDark) {
-          cyanFill = ctx.createLinearGradient(0, area.top, 0, area.bottom);
-          cyanFill.addColorStop(0, 'rgba(28, 244, 244, 0.28)');
-          cyanFill.addColorStop(0.75, 'rgba(28, 244, 244, 0.06)');
-          cyanFill.addColorStop(1, 'rgba(28, 244, 244, 0)');
-
-          purpleFill = ctx.createLinearGradient(0, area.top, 0, area.bottom);
-          purpleFill.addColorStop(0, 'rgba(139, 92, 246, 0.25)');
-          purpleFill.addColorStop(0.75, 'rgba(139, 92, 246, 0.05)');
-          purpleFill.addColorStop(1, 'rgba(139, 92, 246, 0)');
-        }
-
         if (ds0) {
-          ds0.borderColor = isDark ? '#1cf4f4' : '#00798c';
-          ds0.backgroundColor = cyanFill;
+          ds0.borderColor = isDark ? '#8ab4f8' : '#1a73e8';
+          ds0.backgroundColor = isDark ? 'rgba(138, 180, 248, 0.14)' : 'rgba(26, 115, 232, 0.10)';
           ds0.fill = true;
-          ds0.tension = 0.42;
-          ds0.borderWidth = 3.5;
-          ds0.pointRadius = 5;
-          ds0.pointHoverRadius = 8;
-          ds0.pointBackgroundColor = isDark ? '#1cf4f4' : '#00798c';
+          ds0.tension = 0.35;
+          ds0.borderWidth = 2.5;
+          ds0.pointRadius = 4;
+          ds0.pointBackgroundColor = isDark ? '#8ab4f8' : '#1a73e8';
           ds0.pointBorderColor = isDark ? '#15161b' : '#ffffff';
-          ds0.pointBorderWidth = 2;
+          ds0.pointBorderWidth = 1.5;
         }
-
         if (ds1) {
-          ds1.borderColor = isDark ? '#8b5cf6' : '#7c3aed';
-          ds1.backgroundColor = purpleFill;
-          ds1.borderDash = isDark ? new Array() : Array.of(6, 6);
-          ds1.fill = isDark;
-          ds1.tension = 0.42;
-          ds1.borderWidth = 3;
-          ds1.pointRadius = isDark ? 3 : 0;
-          ds1.pointBackgroundColor = '#ffffff';
-          ds1.pointBorderColor = '#8b5cf6';
-          ds1.pointBorderWidth = 2;
+          ds1.borderColor = isDark ? '#9aa0a6' : '#5f6368';
+          ds1.backgroundColor = 'transparent';
+          ds1.borderDash = Array.of(5, 5);
+          ds1.fill = false;
+          ds1.borderWidth = 1.8;
+          ds1.pointRadius = 0;
         }
       }
     },
 // ==================== [KẾT THÚC KHUNG JS 11B-2A] ====================
 
-// ==================== [BẮT ĐẦU KHUNG JS 11B-2B: HIỆU ỨNG PHÁT SÁNG & NHÃN PARETO] ====================
+
+// ==================== [BẮT ĐẦU KHUNG JS 11B-2B: BỎ BÓNG ĐỔ 3D & NHÃN PHẲNG GOOGLE] ====================
     beforeDatasetDraw(chart, args) {
       const id = chart.canvas?.id;
-      const isDark = document.body.classList.contains('dark-mode');
       if ((id === 'dtProcBarChart' || id === 'ngProcBarChart') && args.index === 0) {
         const area = chart.chartArea;
         const meta = chart.getDatasetMeta(0);
         if (area && meta && !meta.hidden) {
           const ctx = chart.ctx;
           ctx.save();
-          meta.data.forEach((bar, idx) => {
-            const h = bar.height || 26;
+          meta.data.forEach(bar => {
+            const h = bar.height || 24;
             const yTop = bar.y - h / 2;
-            ctx.fillStyle = isDark ? GREEN_NEON_TRACK.at(idx % GREEN_NEON_TRACK.length) : 'rgba(16, 185, 129, 0.14)';
+            ctx.fillStyle = GOOGLE_TRACK_COLOR;
             ctx.beginPath();
-            if (ctx.roundRect) ctx.roundRect(area.left, yTop, area.right - area.left, h, 8);
+            if (ctx.roundRect) ctx.roundRect(area.left, yTop, area.right - area.left, h, 4);
             else ctx.rect(area.left, yTop, area.right - area.left, h);
             ctx.fill();
           });
           ctx.restore();
         }
-        if (isDark) {
-          const ctx = chart.ctx;
-          ctx.save();
-          ctx.shadowColor = 'rgba(0, 255, 136, 0.75)';
-          ctx.shadowBlur = 16;
-          return;
-        }
-      }
-
-      if (id === 'lossChart' || id === 'procOeeChart') {
-        const ctx = chart.ctx;
-        ctx.save();
-        ctx.shadowColor = isDark ? 'rgba(32, 227, 178, 0.5)' : 'rgba(0, 0, 0, 0.22)';
-        ctx.shadowBlur = isDark ? 16 : 8;
-        ctx.shadowOffsetX = 2;
-        ctx.shadowOffsetY = 3;
-        return;
-      }
-
-      if (isDark && (id === 'oeeChart' || id === 'uphChart' || id === 'procUphChart')) {
-        const ctx = chart.ctx;
-        ctx.save();
-        ctx.shadowColor = args.index === 0 ? 'rgba(28, 244, 244, 0.85)' : 'rgba(139, 92, 246, 0.75)';
-        ctx.shadowBlur = args.index === 0 ? 18 : 14;
-      }
-    },
-    afterDatasetDraw(chart, args) {
-      const id = chart.canvas?.id;
-      const isDark = document.body.classList.contains('dark-mode');
-      if (id === 'lossChart' || id === 'procOeeChart') {
-        chart.ctx.restore();
-        const meta = chart.getDatasetMeta(args.index);
-        if (meta && !meta.hidden) {
-          const ctx = chart.ctx;
-          ctx.save();
-          meta.data.forEach(bar => {
-            const h = Math.abs(bar.base - bar.y);
-            const w = bar.width || 28;
-            if (h > 4 && w > 8) {
-              const xLeft = bar.x - w / 2 + 2;
-              const yTop = Math.min(bar.y, bar.base) + 2;
-              ctx.fillStyle = 'rgba(255, 255, 255, 0.22)';
-              ctx.fillRect(xLeft, yTop, Math.max(2, w * 0.16), h - 4);
-            }
-          });
-          ctx.restore();
-        }
-        return;
-      }
-      if (isDark && (id === 'dtProcBarChart' || id === 'ngProcBarChart' || id === 'oeeChart' || id === 'uphChart' || id === 'procUphChart')) {
-        chart.ctx.restore();
       }
     },
     afterDatasetsDraw(chart) {
       const id = chart.canvas?.id;
       if (id !== 'dtParetoChart' && id !== 'ngParetoChart') return;
       const isDark = document.body.classList.contains('dark-mode');
-      const paretoLineColor = isDark ? '#c084fc' : '#7c3aed';
+      const paretoLineColor = isDark ? '#fbbc04' : '#f29900';
       const ctx = chart.ctx;
       const area = chart.chartArea;
       if (!area) return;
@@ -2427,14 +2367,14 @@ function syncKpiDonutsAndNeonAlerts() {
       if (y1Scale) {
         const y80 = y1Scale.getPixelForValue(80);
         ctx.beginPath();
-        ctx.setLineDash(Array.of(5, 5));
-        ctx.strokeStyle = isDark ? 'rgba(192, 132, 252, 0.5)' : 'rgba(124, 58, 237, 0.45)';
-        ctx.lineWidth = 1.5;
+        ctx.setLineDash(Array.of(4, 4));
+        ctx.strokeStyle = isDark ? 'rgba(251, 188, 4, 0.45)' : 'rgba(242, 153, 0, 0.45)';
+        ctx.lineWidth = 1.2;
         ctx.moveTo(area.left, y80);
         ctx.lineTo(area.right, y80);
         ctx.stroke();
         ctx.setLineDash(new Array());
-        ctx.font = 'bold 10px sans-serif';
+        ctx.font = '600 10px sans-serif';
         ctx.fillStyle = paretoLineColor;
         ctx.textAlign = 'right';
         ctx.fillText('Mốc 80%', area.right - 4, y80 - 5);
@@ -2443,13 +2383,13 @@ function syncKpiDonutsAndNeonAlerts() {
       const barMeta = chart.getDatasetMeta(0);
       if (barMeta && !barMeta.hidden) {
         const suffix = id === 'dtParetoChart' ? 'p' : '';
-        ctx.font = 'bold 11px sans-serif';
+        ctx.font = '600 11px sans-serif';
         ctx.textAlign = 'center';
         barMeta.data.forEach((bar, idx) => {
           const val = chart.data.datasets.at(0).data.at(idx);
           if (val > 0) {
             const h = bar.base - bar.y;
-            ctx.fillStyle = h >= 24 ? '#ffffff' : (isDark ? '#3cd6d6' : '#144f82');
+            ctx.fillStyle = h >= 24 ? (isDark ? '#15161b' : '#ffffff') : (isDark ? '#8ab4f8' : '#1a73e8');
             ctx.fillText(val + suffix, bar.x, h >= 24 ? (bar.y + 15) : (bar.y - 8));
           }
         });
@@ -2457,16 +2397,12 @@ function syncKpiDonutsAndNeonAlerts() {
 
       const lineMeta = chart.getDatasetMeta(1);
       if (lineMeta && !lineMeta.hidden) {
-        ctx.font = 'bold 11px sans-serif';
+        ctx.font = '600 11px sans-serif';
         ctx.textAlign = 'center';
         ctx.fillStyle = paretoLineColor;
-        if (isDark) {
-          ctx.shadowColor = 'rgba(192, 132, 252, 0.7)';
-          ctx.shadowBlur = 8;
-        }
         lineMeta.data.forEach((pt, idx) => {
           const pct = chart.data.datasets.at(1).data.at(idx);
-          if (pct !== null && pct !== undefined) ctx.fillText(pct + '%', pt.x, pt.y - 12);
+          if (pct !== null && pct !== undefined) ctx.fillText(pct + '%', pt.x, pt.y - 11);
         });
       }
       ctx.restore();
@@ -2474,6 +2410,7 @@ function syncKpiDonutsAndNeonAlerts() {
   });
 })();
 // ==================== [KẾT THÚC KHUNG JS 11B-2B] ====================
+
 // ==================== [BẮT ĐẦU KHUNG JS BỔ SUNG: KHUNG CẢNH BÁO RIÊNG CHO TỪNG MÃ LỖI] ====================
 (function initSpecificErrorAlertBanners() {
   function renderTabAlertBox(tabId, boxId, titleText, alertsHtml) {
