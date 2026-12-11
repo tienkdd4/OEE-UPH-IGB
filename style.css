@@ -889,3 +889,18 @@ body:not(.dark-mode) .modern-table tbody tr:has(.badge-pass) td:first-child {
   cursor: pointer;
 }
 /* ==================== [KẾT THÚC CSS DROPDOWN & BẢNG CLICK] ==================== */
+/* ==================== [SỬA LỖI HỘP CHỌN BỊ KHUẤT SANG TRÁI] ==================== */
+#filterBar .proc-dropdown-menu {
+  left: 0;
+  right: auto;
+  min-width: 210px;
+}
+
+@media (max-width: 768px) {
+  .proc-dropdown-menu {
+    left: 0;
+    right: auto;
+    max-width: 88vw;
+  }
+}
+/* ==================== [KẾT THÚC SỬA LỖI CĂN LỀ DROPDOWN] ==================== */
