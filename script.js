@@ -1,13 +1,14 @@
-// ==================== [BẮT ĐẦU KHUNG JS 1: BẢO VỆ AN TOÀN TUYỆT ĐỐI] ====================
-var API_URL = "https://script.google.com/macros/s/AKfycbxHh_bHeeRWwIELbaw87a-LNcNK778H2MwLQ7VrTKpqKcrUd2MsYlHM6qocjGNzkwnccw/exec"; // <-- DÁN LINK WEB APP GOOGLE APPS SCRIPT CỦA BẠN VÀO ĐÂY
+// ==================== [BẮT ĐẦU KHUNG JS 1: ĐỒNG BỘ TỨC THÌ KHÔNG CHỜ 30S & KHÔNG KHÓA THAO TÁC] ====================
+var API_URL ="https://script.google.com/macros/s/AKfycbyoxZhjqI9yK6klJlUvhLGPhfonen3MIoglUcfJXDpjkkhxnDN-fOhJisN9eAS27mmBdQ/exec"; // <-- KIỂM TRA LẠI LINK WEB APP GOOGLE APPS SCRIPT CỦA BẠN
 var ADMIN_PASS = "1234";
-var CACHE_STORAGE_KEY = "oee_dashboard_cache_v1";
+var CACHE_STORAGE_KEY = "oee_dashboard_cache_v3";
 
-var rawData = new Array();
-var adminData = new Array();
-var codeNGData = new Array();
-var codeDTData = new Array();
-var feedbackData = new Array();
+var rawData = [];
+var adminData = [];
+var codeNGData = [];
+var codeDTData = [];
+var feedbackData = [];
+
 var oeeChartInstance = null;
 var lossChartInstance = null;
 var uphChartInstance = null;
@@ -16,27 +17,25 @@ var isEditingAdmin = false;
 var isAdminUnlocked = false;
 var editingRecordMode = false;
 var lastDataSnapshot = "";
+var isFetchingNow = false;
 
-var DEMO_ADMIN = Array.of(
-  { Process: "Punching (Lumbar)", CycleTime_Sec: 12, TargetOEE: 85, TargetUPH: 300 },
-  { Process: "AC Welding (Lumbar)", CycleTime_Sec: 34.2, TargetOEE: 85, TargetUPH: 105 }
-);
-var DEMO_CODE_NG = Array.of(
-  { Code: "A1", Name: "Sự cố thiết bị", Cause: "Cảm biến lệch", Action: "Căn chỉnh lại cảm biến" },
-  { Code: "A2", Name: "Lỗi khuôn dập Aircell", Cause: "Dao dập cùn", Action: "Mài hoặc thay dao mới" }
-);
-var DEMO_CODE_DT = Array.of(
-  { Code: "PU1", Name: "Dập không đứt" },
-  { Code: "AC1", Name: "Aircell sai mặt" }
-);
-var DEMO_DATA = Array.of(
-  { Date: "2026-12-06", Month: 12, Year: 2026, Shift: "CA1", Process: "Punching (Lumbar)", PlanTime_Min: 480, DownTime_Min: 20, TotalQty: 2150, GoodQty: 2100, CycleTime_Sec: 12, TargetOEE: 85, TargetUPH: 300, OEE: "91.30", Availability: "95.83", Performance: "97.60", Quality: "97.67", ActualUPH: "273.9", NgDetails: "A1: 50", DtDetails: "PU1 (20p)", PlanDtDetails: "-", ShiftStart: "06:00|30", ShiftEnd: "14:30", DtHistory: "PU1~09:00~09:20~0", PlanDtHistory: "" }
-);
-var DEMO_FEEDBACK = Array.of(
-  { Timestamp: "06/12/2026 09:15", Process: "Punching (Lumbar)", Sender: "Nguyễn Văn A", Category: "Lỗi máy / Downtime", Content: "Kẹt băng tải đầu ra mất 20 phút xử lý" }
-);
+function fetchWithTimeout(url, options = {}, timeoutMs = 8000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  return fetch(url, { ...options, signal: controller.signal })
+    .finally(() => clearTimeout(timer));
+}
 
-var earlyPrefetchPromise = (typeof API_URL !== "undefined" && API_URL) ? fetch(API_URL, { cache: "no-store" }).then(r => r.json()).catch(() => null) : null;
+var earlyPrefetchPromise = (typeof API_URL !== "undefined" && API_URL)
+  ? fetchWithTimeout(API_URL, { cache: "no-store" }, 8000).then(r => r.json()).catch(() => null)
+  : null;
+
+function toCleanNum(val, fallback = 0) {
+  if (val === null || val === undefined || val === '') return fallback;
+  const cleaned = String(val).trim().replace(',', '.');
+  const num = Number(cleaned);
+  return isNaN(num) ? fallback : num;
+}
 
 function applyCachedDataInstantly() {
   try {
@@ -45,10 +44,10 @@ function applyCachedDataInstantly() {
     const parsed = JSON.parse(saved);
     if (!parsed || !Array.isArray(parsed.r)) return false;
     rawData = parsed.r;
-    adminData = parsed.a || new Array();
-    codeNGData = parsed.n || new Array();
-    codeDTData = parsed.d || new Array();
-    feedbackData = parsed.f || new Array();
+    adminData = parsed.a || [];
+    codeNGData = parsed.n || [];
+    codeDTData = parsed.d || [];
+    feedbackData = parsed.f || [];
     lastDataSnapshot = saved;
     populateDropdowns();
     renderAllAdminTables();
@@ -67,82 +66,101 @@ function manualSync() {
 }
 
 setInterval(() => {
+  if (isFetchingNow) return;
   countdown--;
   if (countdown <= 0) {
     countdown = 30;
     fetchAllData(false);
   } else {
     const statusEl = document.getElementById('syncStatus');
-    if (statusEl && !statusEl.innerText.includes('Đang')) {
+    if (statusEl) {
       statusEl.innerText = isEditingAdmin ? "Đang sửa dữ liệu..." : `Đồng bộ (${countdown}s)`;
     }
   }
 }, 1000);
 
-async function fetchAllData(forceRender = false) {
-  if (isEditingAdmin) return;
+async function fetchAllData(forceRender = false, retryAttempt = 0) {
+  if (isEditingAdmin || isFetchingNow) return;
+  isFetchingNow = true;
+
   const statusEl = document.getElementById('syncStatus');
-  const hasCache = rawData.length > 0 || applyCachedDataInstantly();
+  const hasCache = rawData.length > 0 || adminData.length > 0;
   if (statusEl) {
-    statusEl.innerText = hasCache ? "🔄 Cập nhật ngầm..." : "⏳ Đang tải dữ liệu...";
+    statusEl.innerText = hasCache ? "🔄 Cập nhật ngầm..." : "⚡ Đang tải nhanh...";
   }
 
   try {
-    let nextRaw = rawData, nextAdmin = adminData, nextNG = codeNGData, nextDT = codeDTData, nextFb = feedbackData;
-
-    if (typeof API_URL === "undefined" || !API_URL) {
-      if (nextAdmin.length === 0) nextAdmin = Array.from(DEMO_ADMIN);
-      if (nextNG.length === 0) nextNG = Array.from(DEMO_CODE_NG);
-      if (nextDT.length === 0) nextDT = Array.from(DEMO_CODE_DT);
-      if (nextRaw.length === 0) nextRaw = Array.from(DEMO_DATA);
-      if (nextFb.length === 0) nextFb = Array.from(DEMO_FEEDBACK);
-    } else {
-      let json = null;
-      if (earlyPrefetchPromise) {
-        json = await earlyPrefetchPromise;
-        earlyPrefetchPromise = null;
-      }
-      if (!json) {
-        const res = await fetch(API_URL, { cache: "no-store" });
-        json = await res.json();
-      }
-      if (json && json.status === 'success') {
-        nextRaw = json.data || new Array();
-        nextAdmin = json.admin || new Array();
-        nextNG = json.codeNG || new Array();
-        nextDT = json.codeDT || new Array();
-        nextFb = json.feedback || new Array();
-      }
-    }
-
-    const newSnapshot = JSON.stringify({ r: nextRaw, a: nextAdmin, n: nextNG, d: nextDT, f: nextFb });
-    try { localStorage.setItem(CACHE_STORAGE_KEY, newSnapshot); } catch (e) {}
-
-    if (!forceRender && newSnapshot === lastDataSnapshot) {
-      if (statusEl) statusEl.innerText = `Đồng bộ (${countdown}s)`;
+    if (!API_URL) {
+      if (statusEl) statusEl.innerText = "⚠️ Chưa gắn link API";
+      populateDropdowns();
+      renderAllAdminTables();
+      applyFilters();
       return;
     }
 
-    lastDataSnapshot = newSnapshot;
-    rawData = nextRaw;
-    adminData = nextAdmin;
-    codeNGData = nextNG;
-    codeDT = nextDT;
-    feedbackData = nextFb;
+    let json = null;
+    if (earlyPrefetchPromise) {
+      json = await earlyPrefetchPromise;
+      earlyPrefetchPromise = null;
+    }
+    if (!json) {
+      const res = await fetchWithTimeout(API_URL, { cache: "no-store" }, 9000);
+      json = await res.json();
+    }
 
-    populateDropdowns();
-    renderAllAdminTables();
-    renderFeedbackTable();
-    applyFilters();
-    if (statusEl) statusEl.innerText = `Đồng bộ (${countdown}s)`;
+    if (json && json.status === 'success') {
+      const nextRaw = json.data || [];
+      const nextAdmin = (json.admin || []).map(x => ({
+        Process: String(x.Process || '').trim(),
+        Project: String(x.Project || '').trim(),
+        CycleTime_Sec: toCleanNum(x.CycleTime_Sec, 0),
+        TargetUPH: toCleanNum(x.TargetUPH, 0),
+        Price: toCleanNum(x.Price, 0),
+        TargetOEE: toCleanNum(x.TargetOEE, 85)
+      }));
+      const nextNG = json.codeNG || [];
+      const nextDT = json.codeDT || [];
+      const nextFb = json.feedback || [];
+
+      const newSnapshot = JSON.stringify({ r: nextRaw, a: nextAdmin, n: nextNG, d: nextDT, f: nextFb });
+      try { localStorage.setItem(CACHE_STORAGE_KEY, newSnapshot); } catch (e) {}
+
+      if (forceRender || newSnapshot !== lastDataSnapshot) {
+        lastDataSnapshot = newSnapshot;
+        rawData = nextRaw;
+        adminData = nextAdmin;
+        codeNGData = nextNG;
+        codeDTData = nextDT;
+        feedbackData = nextFb;
+
+        // Nhường luồng UI 0ms để người dùng luôn bấm nút mượt mà
+        requestAnimationFrame(() => {
+          populateDropdowns();
+          renderAllAdminTables();
+          renderFeedbackTable();
+          applyFilters();
+        });
+      }
+      countdown = 30;
+      if (statusEl) statusEl.innerText = `Đồng bộ (${countdown}s)`;
+    } else {
+      throw new Error("Invalid response");
+    }
   } catch (err) {
-    if (statusEl) statusEl.innerText = hasCache ? `Offline (${countdown}s)` : "Lỗi kết nối!";
+    // Nếu lần đầu tải bị nghẽn mạng / Google Apps Script ngủ đông -> tự thử lại ngay sau 2 giây (không bắt đợi 30s)
+    if (retryAttempt < 2) {
+      if (statusEl) statusEl.innerText = "⚡ Thử kết nối lại (2s)...";
+      setTimeout(() => fetchAllData(true, retryAttempt + 1), 2000);
+    } else {
+      countdown = 15;
+      if (statusEl) statusEl.innerText = hasCache ? `Offline (${countdown}s)` : "Lỗi kết nối!";
+    }
+  } finally {
+    isFetchingNow = false;
   }
 }
 // ==================== [KẾT THÚC KHUNG JS 1] ====================
-
-
-// ==================== [BẮT ĐẦU KHUNG JS 2: MẬT KHẨU, BỘ LỌC & GIẢI MÃ LỊCH SỬ] ====================
+// ==================== [BẮT ĐẦU KHUNG JS 2: MẬT KHẨU, DỰ ÁN (PROJECT) & BỘ LỌC] ====================
 function getSavedAdminPass() {
   return localStorage.getItem('oee_admin_pass') || ADMIN_PASS;
 }
@@ -159,54 +177,138 @@ function verifyEditPassword() {
   return false;
 }
 
+function findAdminStandard(procName, projName = '') {
+  const pClean = String(procName || '').trim().toLowerCase();
+  const jClean = String(projName || '').trim().toLowerCase();
+  if (jClean) {
+    const exact = adminData.find(x =>
+      String(x.Process || '').trim().toLowerCase() === pClean &&
+      String(x.Project || '').trim().toLowerCase() === jClean
+    );
+    if (exact) return exact;
+  }
+  return adminData.find(x => String(x.Process || '').trim().toLowerCase() === pClean) || {
+    Process: procName,
+    Project: projName,
+    CycleTime_Sec: 10,
+    TargetOEE: 85,
+    TargetUPH: 360,
+    Price: 0
+  };
+}
+
+function updateInputStandardPreview() {
+  const prevBox = document.getElementById('inpStdPreview');
+  const inpProj = document.getElementById('inpProject');
+  const inpProc = document.getElementById('inpProcess');
+  if (!prevBox || !inpProc) return;
+
+  const pVal = inpProc.value;
+  const jVal = inpProj ? inpProj.value : '';
+  if (!pVal) {
+    prevBox.innerText = "ℹ️ Định mức chuẩn: Chưa có danh mục công đoạn (Vui lòng nạp Excel ở Tab Admin)";
+    return;
+  }
+  const std = findAdminStandard(pVal, jVal);
+  const ct = toCleanNum(std.CycleTime_Sec, 0);
+  const uph = toCleanNum(std.TargetUPH, 0) || (ct > 0 ? +(3600 / ct).toFixed(1) : 0);
+  const price = toCleanNum(std.Price, 0);
+  const targetOee = toCleanNum(std.TargetOEE, 85);
+  prevBox.innerText = `ℹ️ Định mức chuẩn [${std.Project || 'Chung'} - ${std.Process}]: Cycle Time = ${ct}s | Target UPH = ${uph} pcs/h | Price = $${price} | Target OEE = ${targetOee}%`;
+}
+
+function syncInputProcessesByProject() {
+  const inpProj = document.getElementById('inpProject');
+  const inpProc = document.getElementById('inpProcess');
+  if (!inpProc) return;
+
+  const chosenProj = inpProj ? inpProj.value : '';
+  const curProc = inpProc.value;
+  const filteredProcs = chosenProj
+    ? adminData.filter(x => String(x.Project || '').trim() === chosenProj)
+    : adminData;
+
+  const uniqueProcNames = Array.from(new Set(filteredProcs.map(x => String(x.Process || '').trim()).filter(Boolean)));
+  inpProc.innerHTML = uniqueProcNames.map(p => `<option value="${p}">${p}</option>`).join('');
+  if (curProc && uniqueProcNames.includes(curProc)) inpProc.value = curProc;
+  updateInputStandardPreview();
+}
+
 function populateDropdowns() {
-  const filterSel = document.getElementById('filterProcess');
-  const inpSel = document.getElementById('inpProcess') || document.querySelectorAll('#tab-input select').item(1);
-  const fbSel = document.getElementById('fbProcess') || document.querySelector('#tab-feedback select');
+  const filterYearSel = document.getElementById('filterYear');
+  const filterProjSel = document.getElementById('filterProject');
+  const filterProcSel = document.getElementById('filterProcess');
+  const inpProjSel = document.getElementById('inpProject');
+  const fbSel = document.getElementById('fbProcess');
 
-  if (!Array.isArray(adminData) || adminData.length === 0) {
-    adminData = Array.from(DEMO_ADMIN);
+  // Tự động nạp đầy đủ các năm có trong rawData để không bao giờ bị lọc nhầm sang năm trống
+  if (filterYearSel && Array.isArray(rawData) && rawData.length > 0) {
+    const curY = filterYearSel.value || 'ALL';
+    const yearsSet = new Set(['2025', '2026']);
+    rawData.forEach(r => { if (r.Year) yearsSet.add(String(r.Year)); });
+    const sortedYears = Array.from(yearsSet).sort((a, b) => Number(b) - Number(a));
+    filterYearSel.innerHTML = '<option value="ALL">Tất cả năm</option>' + sortedYears.map(y => `<option value="${y}">Năm ${y}</option>`).join('');
+    filterYearSel.value = curY;
   }
 
-  const optionsHtml = adminData.map(item => `<option value="${item.Process}">${item.Process}</option>`).join('');
+  const uniqueProjects = Array.from(new Set([
+    ...adminData.map(x => String(x.Project || '').trim()),
+    ...rawData.map(x => String(x.Project || '').trim())
+  ].filter(Boolean)));
 
-  if (filterSel) {
-    const curF = filterSel.value;
-    filterSel.innerHTML = '<option value="ALL">Tất cả công đoạn</option>' + optionsHtml;
-    if (curF) filterSel.value = curF;
+  const uniqueProcesses = Array.from(new Set([
+    ...adminData.map(x => String(x.Process || '').trim()),
+    ...rawData.map(x => String(x.Process || '').trim())
+  ].filter(Boolean)));
+
+  const projOpts = uniqueProjects.map(j => `<option value="${j}">${j}</option>`).join('');
+  const procOpts = uniqueProcesses.map(p => `<option value="${p}">${p}</option>`).join('');
+
+  if (filterProjSel) {
+    const curFJ = filterProjSel.value;
+    filterProjSel.innerHTML = '<option value="ALL">Tất cả Project</option>' + projOpts;
+    if (curFJ) filterProjSel.value = curFJ;
   }
 
-  if (inpSel) {
-    if (!inpSel.id) inpSel.id = 'inpProcess';
-    const curI = inpSel.value;
-    inpSel.innerHTML = optionsHtml;
-    if (curI && adminData.some(x => x.Process === curI)) inpSel.value = curI;
+  if (filterProcSel) {
+    const curFP = filterProcSel.value;
+    filterProcSel.innerHTML = '<option value="ALL">Tất cả công đoạn</option>' + procOpts;
+    if (curFP) filterProcSel.value = curFP;
+  }
+
+  if (inpProjSel) {
+    const curIJ = inpProjSel.value;
+    inpProjSel.innerHTML = '<option value="">-- Tất cả Project --</option>' + projOpts;
+    if (curIJ && uniqueProjects.includes(curIJ)) inpProjSel.value = curIJ;
+    syncInputProcessesByProject();
   }
 
   if (fbSel) {
     const curFb = fbSel.value;
-    fbSel.innerHTML = optionsHtml;
-    if (curFb && adminData.some(x => x.Process === curFb)) fbSel.value = curFb;
+    fbSel.innerHTML = procOpts;
+    if (curFb && uniqueProcesses.includes(curFb)) fbSel.value = curFb;
   }
 }
 
 function applyFilters() {
-  const fProc = document.getElementById('filterProcess').value;
-  const fDate = document.getElementById('filterDate').value;
-  const fMonth = document.getElementById('filterMonth').value;
-  const fYear = document.getElementById('filterYear').value;
-  const fShift = document.getElementById('filterShift').value;
+  const fProj = document.getElementById('filterProject')?.value || 'ALL';
+  const fProc = document.getElementById('filterProcess')?.value || 'ALL';
+  const fDate = document.getElementById('filterDate')?.value || '';
+  const fMonth = document.getElementById('filterMonth')?.value || 'ALL';
+  const fYear = document.getElementById('filterYear')?.value || 'ALL';
+  const fShift = document.getElementById('filterShift')?.value || 'ALL';
   const searchKw = (document.getElementById('searchRecordText')?.value || '').trim().toLowerCase();
 
   const filtered = rawData.filter(row => {
-    let rowDateStr = String(row.Date).substring(0, 10);
-    if (fProc !== 'ALL' && row.Process !== fProc) return false;
+    const rowDateStr = String(row.Date).substring(0, 10);
+    if (fProj !== 'ALL' && String(row.Project || '').trim() !== fProj) return false;
+    if (fProc !== 'ALL' && String(row.Process || '').trim() !== fProc) return false;
     if (fShift !== 'ALL' && row.Shift !== fShift) return false;
     if (fDate && rowDateStr !== fDate) return false;
     if (fMonth !== 'ALL' && String(row.Month) !== fMonth) return false;
     if (fYear !== 'ALL' && String(row.Year) !== fYear) return false;
     if (searchKw) {
-      const fullStr = `${row.Process} ${row.NgDetails || ''} ${row.DtDetails || ''} ${row.PlanDtDetails || ''}`.toLowerCase();
+      const fullStr = `${row.Project || ''} ${row.Process} ${row.NgDetails || ''} ${row.DtDetails || ''} ${row.PlanDtDetails || ''}`.toLowerCase();
       if (!fullStr.includes(searchKw)) return false;
     }
     return true;
@@ -242,18 +344,17 @@ function parseHistoryString(histStr, fallbackDetailStr) {
       return m ? { code: m.at(1).trim(), start: '', end: '', breakMin: 0 } : null;
     }).filter(Boolean);
   }
-  return new Array();
+  return [];
 }
 
 function parseNgString(ngStr) {
-  if (!ngStr || ngStr === '-') return new Array();
+  if (!ngStr || ngStr === '-') return [];
   return String(ngStr).split(/[,|]/).map(s => {
     const m = s.trim().match(/^([^:]+):\s*(\d+)/);
     return m ? { code: m.at(1).trim(), qty: Number(m.at(2)) } : null;
   }).filter(Boolean);
 }
 // ==================== [KẾT THÚC KHUNG JS 2] ====================
-
 // ==================== [BẮT ĐẦU KHUNG JS 3A: RESET FORM & NẠP LỊCH SỬ SỬA] ====================
 function resetInputFormToNew() {
   editingRecordMode = false;
@@ -262,8 +363,8 @@ function resetInputFormToNew() {
   const dateInput = document.getElementById('inpDate');
   if (dateInput) dateInput.valueAsDate = new Date();
   if (document.getElementById('outStartTime')) document.getElementById('outStartTime').value = '06:00';
-  if (document.getElementById('outEndTime')) document.getElementById('outEndTime').value = '14:30';
-  if (document.getElementById('outBreakMin')) document.getElementById('outBreakMin').value = 30;
+  if (document.getElementById('outEndTime')) document.getElementById('outEndTime').value = '18:00';
+  if (document.getElementById('outBreakMin')) document.getElementById('outBreakMin').value = 90;
 
   const ngBody = document.getElementById('ngDetailBody');
   if (ngBody) {
@@ -297,6 +398,7 @@ function resetInputFormToNew() {
     r.insertCell();
   }
 
+  syncInputProcessesByProject();
   updateInputCodeDropdowns();
   const submitBtn = document.getElementById('btnSubmitProd');
   if (submitBtn) {
@@ -311,24 +413,29 @@ function openEditInInputTab(r) {
   const dateClean = String(r.Date).substring(0, 10);
   const ngCount = Math.max(0, Number(r.TotalQty) - Number(r.GoodQty));
 
-  document.querySelector('.pill-btn[data-tab="input"]')?.click();
+  switchToTab('input');
   document.getElementById('inpDate').value = dateClean;
   document.getElementById('inpShift').value = r.Shift;
+  if (document.getElementById('inpProject')) {
+    document.getElementById('inpProject').value = r.Project || '';
+    syncInputProcessesByProject();
+  }
   document.getElementById('inpProcess').value = r.Process;
+  updateInputStandardPreview();
 
   const shiftStartParts = String(r.ShiftStart || '06:00|30').replace(/^'/, '').split('|');
   document.getElementById('outStartTime').value = shiftStartParts.at(0) || '06:00';
   if (document.getElementById('outBreakMin')) {
     document.getElementById('outBreakMin').value = shiftStartParts.at(1) !== undefined ? Number(shiftStartParts.at(1)) : 30;
   }
-  document.getElementById('outEndTime').value = String(r.ShiftEnd || '14:30').replace(/^'/, '');
+  document.getElementById('outEndTime').value = String(r.ShiftEnd || '18:00').replace(/^'/, '');
   document.getElementById('inpGoodQty').value = Number(r.GoodQty || 0);
   document.getElementById('inpNgQty').value = ngCount;
 
   const ngBody = document.getElementById('ngDetailBody');
   ngBody.innerHTML = '';
   const ngList = parseNgString(r.NgDetails);
-  const finalNgList = ngList.length > 0 ? ngList : Array.of({ code: '', qty: '' }, { code: '', qty: '' }, { code: '', qty: '' });
+  const finalNgList = ngList.length > 0 ? ngList : [{ code: '', qty: '' }, { code: '', qty: '' }, { code: '', qty: '' }];
   finalNgList.forEach((item, idx) => {
     const row = ngBody.insertRow();
     row.insertCell().outerHTML = `<td class="row-label">NG${idx + 1}</td>`;
@@ -346,7 +453,7 @@ function openEditInInputTab(r) {
   const dtBody = document.getElementById('dtBody');
   dtBody.innerHTML = '';
   const dtList = parseHistoryString(r.DtHistory, r.DtDetails);
-  const finalDtList = dtList.length > 0 ? dtList : Array.of({ code: '', start: '', end: '', breakMin: 0 });
+  const finalDtList = dtList.length > 0 ? dtList : [{ code: '', start: '', end: '', breakMin: 0 }];
   finalDtList.forEach((item, idx) => {
     const row = dtBody.insertRow();
     row.insertCell().innerHTML = '<select class="modern-input dt-code"></select>';
@@ -365,7 +472,7 @@ function openEditInInputTab(r) {
   const pdtBody = document.getElementById('planDtBody');
   pdtBody.innerHTML = '';
   const pdtList = parseHistoryString(r.PlanDtHistory, r.PlanDtDetails);
-  const finalPdtList = pdtList.length > 0 ? pdtList : Array.of({ code: '', start: '', end: '', breakMin: 0 });
+  const finalPdtList = pdtList.length > 0 ? pdtList : [{ code: '', start: '', end: '', breakMin: 0 }];
   finalPdtList.forEach((item, idx) => {
     const row = pdtBody.insertRow();
     row.insertCell().innerHTML = '<select class="modern-input pdt-code"></select>';
@@ -395,15 +502,12 @@ function openEditInInputTab(r) {
   const cancelBtn = document.getElementById('btnCancelEditProd');
   if (cancelBtn) {
     cancelBtn.style.display = 'inline-block';
-    cancelBtn.onclick = () => {
-      resetInputFormToNew();
-      document.querySelector('.pill-btn[data-tab="records"]')?.click();
-    };
+    cancelBtn.onclick = () => { resetInputFormToNew(); switchToTab('records'); };
   }
   window.scrollTo({ top: 0, behavior: 'smooth' });
 }
 // ==================== [KẾT THÚC KHUNG JS 3A] ====================
-// ==================== [BẮT ĐẦU KHUNG JS 3B: BẢNG DỮ LIỆU ĐÃ NHẬP] ====================
+// ==================== [BẮT ĐẦU KHUNG JS 3B: BẢNG DỮ LIỆU ĐÃ NHẬP & XÓA BẢN GHI] ====================
 function renderRecordsTable(data) {
   const tbody = document.getElementById('table-records');
   const badge = document.getElementById('recordCountBadge');
@@ -415,10 +519,16 @@ function renderRecordsTable(data) {
     const dateClean = String(r.Date).substring(0, 10);
     const ngCount = Math.max(0, Number(r.TotalQty) - Number(r.GoodQty));
     const isPassOEE = Number(r.OEE) >= Number(r.TargetOEE);
+    let unitPrice = toCleanNum(r.Price, 0);
+    if (unitPrice <= 0 && typeof findAdminStandard === 'function') {
+      unitPrice = toCleanNum(findAdminStandard(r.Process, r.Project || '').Price, 0);
+    }
+    const revenueUsd = +(Number(r.GoodQty || 0) * unitPrice).toFixed(2);
     const row = tbody.insertRow();
 
     row.insertCell().innerText = dateClean;
-    row.insertCell().innerHTML = `<span class="badge-pass" style="background:rgba(14,165,233,0.15); color:#0284c7">${r.Shift}</span>`;
+    row.insertCell().innerHTML = `<span class="badge-pass">${r.Shift}</span>`;
+    row.insertCell().innerHTML = `<span style="font-weight:700; color:#0284c7">${r.Project || '-'}</span>`;
     row.insertCell().innerHTML = `<strong>${r.Process}</strong>`;
     row.insertCell().innerText = r.PlanTime_Min;
     row.insertCell().innerHTML = `<span style="font-weight:700; color:${Number(r.DownTime_Min) > Number(r.PlanTime_Min) ? '#dc2626' : 'inherit'}">${r.DownTime_Min}</span>`;
@@ -426,9 +536,9 @@ function renderRecordsTable(data) {
     row.insertCell().innerHTML = `<span style="color:#dc2626; font-weight:700">${ngCount.toLocaleString()}</span>`;
     row.insertCell().innerText = formatDetailText(r.NgDetails);
     row.insertCell().innerText = formatDetailText(r.DtDetails);
-    row.insertCell().innerText = formatDetailText(r.PlanDtDetails);
     row.insertCell().innerHTML = `<span style="font-weight:700; color:${isPassOEE ? '#059669' : '#dc2626'}">${r.OEE}%</span>`;
     row.insertCell().innerHTML = `<span style="font-weight:700; color:#0284c7">${r.ActualUPH}</span>`;
+    row.insertCell().innerHTML = `<span style="font-weight:800; color:#16a34a">$${revenueUsd.toLocaleString()}</span>`;
 
     const actionCell = row.insertCell();
     actionCell.style.cssText = 'display:flex; gap:6px;';
@@ -442,10 +552,11 @@ function renderRecordsTable(data) {
     delBtn.onclick = async () => {
       if (!verifyEditPassword()) return;
       if (!confirm(`⚠️ Xóa vĩnh viễn bản ghi ngày ${dateClean} - ${r.Shift} (${r.Process})?`)) return;
-      const idx = rawData.findIndex(x => String(x.Date).substring(0, 10) === dateClean && x.Shift === r.Shift && x.Process === r.Process);
+      const idx = rawData.findIndex(x => String(x.Date).substring(0, 10) === dateClean && x.Shift === r.Shift && x.Process === r.Process && String(x.Project || '') === String(r.Project || ''));
       if (idx > -1) rawData.splice(idx, 1);
       if (API_URL) {
-        const uKey = `${dateClean.replace(/-/g, '')}-${String(r.Process).trim()}-${String(r.Shift).trim()}`.toUpperCase();
+        const projStr = String(r.Project || '').trim();
+        const uKey = (r.UniqueKey || `${dateClean.replace(/-/g, '')}-${String(r.Process).trim()}${projStr ? '-' + projStr : ''}-${String(r.Shift).trim()}`).toUpperCase();
         const formBody = new URLSearchParams();
         formBody.append('payload', JSON.stringify({ action: 'deleteProduction', uniqueKey: uKey }));
         await fetch(API_URL, { method: 'POST', mode: 'no-cors', body: formBody });
@@ -461,7 +572,7 @@ function renderRecordsTable(data) {
   });
 }
 // ==================== [KẾT THÚC KHUNG JS 3B] ====================
-// ==================== [BẮT ĐẦU KHUNG JS 4A: PHÂN TÍCH A/P/Q & TRA CỨU KHẮC PHỤC NG] ====================
+// ==================== [BẮT ĐẦU KHUNG JS 4A: TÍNH TỔN THẤT A/P/Q & KẾ HOẠCH KHẮC PHỤC] ====================
 function calcTargetUphFromOutputAndCT(outputQty, cycleTimeSec) {
   const ct = Number(cycleTimeSec || 0);
   const out = Number(outputQty || 0);
@@ -490,29 +601,23 @@ function calcLossBreakdown(availPct, perfPct, qualPct) {
 function detectDataAnomaly(r, loss) {
   const issues = new Array();
   const fixes = new Array();
-  let fixTarget = 'records';
-
   if (Number(r.DownTime_Min) > Number(r.PlanTime_Min) || loss.aLoss < 0 || loss.aLoss > 100) {
     issues.push(`A Loss bất thường (${loss.aLoss}% | Down ${r.DownTime_Min}p > Plan ${r.PlanTime_Min}p)`);
     fixes.push('Sửa lại giờ bắt đầu/kết thúc ca hoặc giờ dừng máy');
-    fixTarget = 'records';
   }
   if (loss.pLoss < 0 || Number(r.Performance) > 100 || Number(r.OEE) > 100) {
     issues.push(`OEE = ${r.OEE}% > 100% / P Loss âm (${loss.pLoss}%)`);
     fixes.push(`Kiểm tra lại Cycle Time (${r.CycleTime_Sec}s) trong Admin hoặc Sản lượng/Thời gian chạy máy`);
-    fixTarget = 'admin';
   }
   if (loss.qLoss < 0 || Number(r.GoodQty) > Number(r.TotalQty)) {
     issues.push(`Q Loss âm (${loss.qLoss}%)`);
     fixes.push('Kiểm tra lại SL OK và SL NG');
-    fixTarget = 'records';
   }
   if (issues.length === 0 && loss.rawTotal > 100.5) {
     issues.push(`Tổng OEE + A/P/Q Loss = ${loss.rawTotal}% (> 100%)`);
     fixes.push('Kiểm tra lại thông số nhập liệu của ca này');
   }
-
-  return { isAnomaly: issues.length > 0, issueText: issues.join(' | '), fixText: fixes.join(' • '), fixTarget };
+  return { isAnomaly: issues.length > 0, issueText: issues.join(' | '), fixText: fixes.join(' • ') };
 }
 
 function buildActionPlan(r, loss) {
@@ -549,7 +654,7 @@ function buildActionPlan(r, loss) {
   const tasks = new Array();
 
   if (anomaly.isAnomaly) {
-    tasks.push({ priority: '⚠️ Lỗi dữ liệu', factor: 'Bất thường (>100%)', issue: anomaly.issueText, targetCalc: 'Cần hiệu chỉnh lại dữ liệu đầu vào trước khi đánh giá', action: anomaly.fixText });
+    tasks.push({ priority: '⚠️ Lỗi dữ liệu', factor: 'Bất thường (>100%)', issue: anomaly.issueText, targetCalc: 'Cần hiệu chỉnh lại dữ liệu đầu vào', action: anomaly.fixText });
   }
   if (loss.aLoss > 0) {
     const dtNames = parseHistoryString(r.DtHistory, r.DtDetails).map(d => { const f = codeDTData.find(x => x.Code === d.code); return f ? `${d.code} (${f.Name})` : d.code; }).filter(Boolean).join(', ');
@@ -559,24 +664,16 @@ function buildActionPlan(r, loss) {
     const pTargetText = gapPct > 0
       ? `Để đạt Target OEE (${tOee}%): tăng +${needExtraPcsForTarget.toLocaleString()} pcs (+${needUphForTarget} UPH) | Đạt 100% CT: tăng +${outputShortfall.toLocaleString()} pcs (+${fullCtExtraUph} UPH)`
       : `Đã đạt Target OEE (${tOee}%). Để đạt 100% chuẩn CT: cần tăng thêm +${outputShortfall.toLocaleString()} pcs (+${fullCtExtraUph} UPH)`;
-    tasks.push({ priority: top.key === 'P' ? 'Ưu tiên 1 (Chính)' : 'Theo dõi', factor: `P Loss: ${loss.pLoss}%`, issue: `Output thực tế ${goodQty.toLocaleString()} / ${stdOutputByRunTime.toLocaleString()} pcs chuẩn (${runMin}p × 60s ÷ ${cycleSec}s) ➔ Đạt ${outputAttainmentPct}% (Target UPH: ${computedTargetUph})`, targetCalc: pTargetText, action: 'Kiểm tra tốc độ chu kỳ máy (Cycle Time thực tế vs chuẩn), giảm thời gian chờ cấp phôi và thao tác thừa.' });
+    tasks.push({ priority: top.key === 'P' ? 'Ưu tiên 1 (Chính)' : 'Theo dõi', factor: `P Loss: ${loss.pLoss}%`, issue: `Output thực tế ${goodQty.toLocaleString()} / ${stdOutputByRunTime.toLocaleString()} pcs chuẩn ➔ Đạt ${outputAttainmentPct}%`, targetCalc: pTargetText, action: 'Kiểm tra tốc độ chu kỳ máy (Cycle Time thực tế vs chuẩn), giảm thời gian chờ cấp phôi và thao tác thừa.' });
   }
   if (loss.qLoss > 0 || ngQty > 0) {
     const parsedNgs = parseNgString(r.NgDetails);
     const ngNames = parsedNgs.map(n => { const f = codeNGData.find(x => x.Code === n.code); return f ? `${n.code} (${f.Name}: ${n.qty} pcs)` : `${n.code}: ${n.qty} pcs`; }).join(', ');
     const knownSolutions = parsedNgs.map(n => {
       const f = codeNGData.find(x => String(x.Code).toLowerCase() === String(n.code).toLowerCase());
-      if (f && (f.Cause || f.Action)) {
-        return `[${n.code}] Nguyên nhân: ${f.Cause || 'Chưa rõ'} ➔ Khắc phục: ${f.Action || 'Kiểm tra theo chuẩn'}`;
-      }
-      return '';
+      return (f && (f.Cause || f.Action)) ? `[${n.code}] Nguyên nhân: ${f.Cause || 'Chưa rõ'} ➔ Khắc phục: ${f.Action || 'Kiểm tra theo chuẩn'}` : '';
     }).filter(Boolean);
-
-    const qActionText = knownSolutions.length > 0
-      ? knownSolutions.join(' | ')
-      : 'Siết chặt kiểm tra mẫu đầu ca (First Piece), hiệu chỉnh thông số nhiệt/lực ép tại công đoạn phát sinh lỗi.';
-
-    tasks.push({ priority: top.key === 'Q' ? 'Ưu tiên 1 (Chính)' : 'Theo dõi', factor: `Q Loss: ${loss.qLoss}%`, issue: `Phát sinh ${ngQty} pcs NG / ${totalQty} tổng SL${ngNames ? ' — Chi tiết: ' + ngNames : ''}`, targetCalc: needSaveNg > 0 ? `Cần giảm ít nhất ${needSaveNg} sản phẩm NG` : 'Duy trì tỷ lệ lỗi < 1%', action: qActionText });
+    tasks.push({ priority: top.key === 'Q' ? 'Ưu tiên 1 (Chính)' : 'Theo dõi', factor: `Q Loss: ${loss.qLoss}%`, issue: `Phát sinh ${ngQty} pcs NG / ${totalQty} tổng SL${ngNames ? ' — Chi tiết: ' + ngNames : ''}`, targetCalc: needSaveNg > 0 ? `Cần giảm ít nhất ${needSaveNg} sản phẩm NG` : 'Duy trì tỷ lệ lỗi < 1%', action: knownSolutions.length > 0 ? knownSolutions.join(' | ') : 'Siết chặt kiểm tra mẫu đầu ca (First Piece), hiệu chỉnh thông số tại công đoạn phát sinh lỗi.' });
   }
 
   return {
@@ -587,7 +684,7 @@ function buildActionPlan(r, loss) {
   };
 }
 // ==================== [KẾT THÚC KHUNG JS 4A] ====================
-// ==================== [BẮT ĐẦU KHUNG JS 4B: POPUP CHI TIẾT & ĐIỀU HƯỚNG] ====================
+// ==================== [BẮT ĐẦU KHUNG JS 4B: MODAL HÀNH ĐỘNG & CHUYỂN TAB BẤT TỬ] ====================
 function openActionPlanModal(r) {
   const modal = document.getElementById('actionPlanModal');
   if (!modal) return;
@@ -596,7 +693,7 @@ function openActionPlanModal(r) {
   const dateClean = String(r.Date).substring(0, 10);
   const safeProc = String(r.Process);
 
-  document.getElementById('apModalTitle').innerText = `💡 Kế Hoạch Khắc Phục: ${safeProc} (${dateClean} - ${r.Shift})`;
+  document.getElementById('apModalTitle').innerText = `💡 Kế Hoạch Khắc Phục: ${r.Project ? r.Project + ' - ' : ''}${safeProc} (${dateClean} - ${r.Shift})`;
   document.getElementById('apModalSub').innerText = plan.isPass
     ? `Đã đạt Target OEE (${r.OEE}% / ${r.TargetOEE}%). Output đạt ${plan.outputAttainmentPct}% so với định mức Cycle Time (${plan.cycleSec}s).`
     : `Thiếu hụt ${plan.gapPct}% OEE so với mục tiêu (${r.TargetOEE}%). Nguyên nhân chính: ${plan.top.label} (${plan.top.val}%).`;
@@ -610,7 +707,6 @@ function openActionPlanModal(r) {
       <div class="ap-stat-card">
         <div class="ap-stat-label">Output Thực Tế / Chuẩn CT (${plan.cycleSec}s)</div>
         <div class="ap-stat-val" style="color:#0284c7">${plan.goodQty.toLocaleString()} <span style="font-size:12px; color:var(--text-sub);">/ ${plan.stdOutputByRunTime.toLocaleString()} pcs</span></div>
-        <div style="font-size:11px; font-weight:700; margin-top:2px; color:${plan.outputAttainmentPct >= 95 ? '#059669' : '#d97706'}">Tỷ lệ đạt: ${plan.outputAttainmentPct}% (${plan.runMin}p chạy)</div>
       </div>
       <div class="ap-stat-card">
         <div class="ap-stat-label">A Loss (Dừng máy)</div>
@@ -621,8 +717,8 @@ function openActionPlanModal(r) {
         <div class="ap-stat-val" style="color:#d97706">${loss.pLoss}% <span style="font-size:13px; color:#7c3aed;">/ ${loss.qLoss}%</span></div>
       </div>
     </div>
-    <div class="ap-section-title">📋 BẢNG PHÂN TÍCH CHI TIẾT & ĐỀ XUẤT VIỆC CẦN LÀM ĐỂ ĐẠT TARGET</div>
-    <div class="table-responsive"><table class="modern-table"><thead><tr><th style="width:130px;">Mức độ</th><th style="width:110px;">Yếu tố Loss</th><th>Hiện trạng & Output theo Cycle Time</th><th>Mục tiêu cần cải thiện</th><th>Phương án khắc phục cụ thể</th></tr></thead><tbody id="apTaskTbody"></tbody></table></div>
+    <div class="ap-section-title">📋 BẢNG PHÂN TÍCH CHI TIẾT & ĐỀ XUẤT VIỆC CẦN LÀM</div>
+    <div class="table-responsive"><table class="modern-table"><thead><tr><th style="width:130px;">Mức độ</th><th style="width:110px;">Yếu tố Loss</th><th>Hiện trạng</th><th>Mục tiêu cải thiện</th><th>Phương án khắc phục</th></tr></thead><tbody id="apTaskTbody"></tbody></table></div>
   `;
 
   const taskTbody = document.getElementById('apTaskTbody');
@@ -642,7 +738,7 @@ function openActionPlanModal(r) {
   }
 
   const summaryForFb = plan.tasks.map(t => `- (${t.factor}) ${t.targetCalc}: ${t.action}`).join('\n');
-  const fullFbText = `(Báo cáo khắc phục ${dateClean} - ${r.Shift}) OEE ${r.OEE}% / Target ${r.TargetOEE}%, Output đạt ${plan.outputAttainmentPct}% (${plan.goodQty}/${plan.stdOutputByRunTime} pcs).\n${summaryForFb}`;
+  const fullFbText = `(Báo cáo khắc phục ${dateClean} - ${r.Shift}) OEE ${r.OEE}% / Target ${r.TargetOEE}%.\n${summaryForFb}`;
 
   document.getElementById('btnCloseApModal').onclick = () => { modal.style.display = 'none'; };
   modal.onclick = e => { if (e.target === modal) modal.style.display = 'none'; };
@@ -651,11 +747,34 @@ function openActionPlanModal(r) {
   modal.style.display = 'flex';
 }
 
-function navigateToAction(tabName, processName, prefillText = '') {
-  const btn = document.querySelector(`.pill-btn[data-tab="${tabName}"]`);
-  if (btn) btn.click();
+function switchToTab(tabName) {
+  if (!tabName) return;
+  if (tabName === 'admin' && !verifyEditPassword()) return;
 
-  if (tabName === 'oee' || tabName === 'uph' || tabName === 'downtime' || tabName === 'ng' || tabName === 'records') {
+  const targetTabEl = document.getElementById('tab-' + tabName);
+  if (!targetTabEl) return;
+
+  document.querySelectorAll('.tab-content').forEach(el => {
+    el.style.display = 'none';
+    el.classList.remove('active');
+  });
+  document.querySelectorAll('.pill-btn').forEach(el => el.classList.remove('active'));
+
+  targetTabEl.style.display = 'block';
+  targetTabEl.classList.add('active');
+  const navBtn = document.querySelector(`.pill-btn[data-tab="${tabName}"]`);
+  if (navBtn) navBtn.classList.add('active');
+
+  const filterEl = document.getElementById('filterBar');
+  if (filterEl) {
+    filterEl.style.display = Array.of('oee', 'uph', 'downtime', 'ng', 'records').includes(tabName) ? 'flex' : 'none';
+  }
+  applyFilters();
+}
+
+function navigateToAction(tabName, processName, prefillText = '') {
+  switchToTab(tabName);
+  if (Array.of('oee', 'uph', 'downtime', 'ng', 'records').includes(tabName)) {
     const filterSel = document.getElementById('filterProcess');
     if (filterSel && processName) { filterSel.value = processName; applyFilters(); }
   } else if (tabName === 'feedback') {
@@ -669,7 +788,7 @@ function navigateToAction(tabName, processName, prefillText = '') {
   }
 }
 // ==================== [KẾT THÚC KHUNG JS 4B] ====================
-// ==================== [BẮT ĐẦU KHUNG JS 4C: RENDER BẢNG OEE, UPH & THẺ KPI] ====================
+// ==================== [BẮT ĐẦU KHUNG JS 5A: RENDER BẢNG OEE & UPH] ====================
 function renderDashboards(data) {
   let sumOEE = 0, sumAvail = 0, sumPerf = 0, sumQual = 0, sumTargetOEE = 0;
   let sumUPH = 0, sumTargetUPH = 0, totalGood = 0, totalAll = 0;
@@ -692,10 +811,12 @@ function renderDashboards(data) {
 
     const dateClean = String(r.Date).substring(0, 10);
     const procName = String(r.Process);
+    const projName = String(r.Project || '-');
 
     const trOee = tbodyOEE.insertRow();
     const cDateOee = trOee.insertCell(); cDateOee.className = 'clickable-link'; cDateOee.innerText = dateClean; cDateOee.onclick = () => navigateToAction('records', procName);
     trOee.insertCell().innerText = r.Shift;
+    trOee.insertCell().innerHTML = `<span style="font-weight:700; color:#0284c7">${projName}</span>`;
     const cProcOee = trOee.insertCell(); cProcOee.innerHTML = `<strong class="clickable-link">${procName}</strong>`; cProcOee.onclick = () => navigateToAction('oee', procName);
     trOee.insertCell().innerText = `${r.PlanTime_Min}p`;
     const cDownOee = trOee.insertCell(); cDownOee.className = 'clickable-link'; cDownOee.innerText = `${r.DownTime_Min}p`; cDownOee.onclick = () => navigateToAction('downtime', procName);
@@ -710,7 +831,7 @@ function renderDashboards(data) {
 
     const oeeBtn = document.createElement('button');
     oeeBtn.type = 'button'; oeeBtn.className = 'action-chip-btn';
-    oeeBtn.innerText = plan.isPass && !plan.isAnomaly ? '📊 Chi tiết tối ưu ➔' : `💡 Xem ${plan.tasks.length} việc cần làm ➔`;
+    oeeBtn.innerText = plan.isPass && !plan.isAnomaly ? '📊 Chi tiết ➔' : `💡 Xem ${plan.tasks.length} việc ➔`;
     oeeBtn.onclick = () => openActionPlanModal(r);
     trOee.insertCell().appendChild(oeeBtn);
 
@@ -720,12 +841,13 @@ function renderDashboards(data) {
     const uphReason = isPassUph
       ? `Đạt Target (+${uphDiff} UPH)`
       : (Number(r.DownTime_Min) > 0 && loss.aLoss >= loss.pLoss
-          ? `Chưa đạt (Thiếu ${Math.abs(uphDiff)} UPH | Dừng máy ${r.DownTime_Min}p)`
+          ? `Chưa đạt (Thiếu ${Math.abs(uphDiff)} UPH | Dừng ${r.DownTime_Min}p)`
           : `Chưa đạt (Chậm tốc độ -${Math.abs(uphDiff)} UPH)`);
 
     const trUph = tbodyUPH.insertRow();
     const cDateUph = trUph.insertCell(); cDateUph.className = 'clickable-link'; cDateUph.innerText = dateClean; cDateUph.onclick = () => navigateToAction('records', procName);
     trUph.insertCell().innerText = r.Shift;
+    trUph.insertCell().innerHTML = `<span style="font-weight:700; color:#0284c7">${projName}</span>`;
     const cProcUph = trUph.insertCell(); cProcUph.innerHTML = `<strong class="clickable-link">${procName}</strong>`; cProcUph.onclick = () => navigateToAction('uph', procName);
     const cRunUph = trUph.insertCell(); cRunUph.className = 'clickable-link'; cRunUph.innerText = `${plan.runMin}p`; cRunUph.onclick = () => navigateToAction('records', procName);
     trUph.insertCell().innerHTML = `<span style="color:#059669; font-weight:700">${Number(r.GoodQty).toLocaleString()}</span>`;
@@ -740,11 +862,16 @@ function renderDashboards(data) {
 
     const uphBtn = document.createElement('button');
     uphBtn.type = 'button'; uphBtn.className = 'action-chip-btn';
-    uphBtn.innerText = isPassUph ? '📊 Xem OEE & Tối ưu ➔' : `⚡ Khắc phục tốc độ (${uphAttainPct}%) ➔`;
+    uphBtn.innerText = isPassUph ? '📊 Chi tiết ➔' : `⚡ Khắc phục (${uphAttainPct}%) ➔`;
     uphBtn.onclick = () => openActionPlanModal(r);
     trUph.insertCell().appendChild(uphBtn);
   });
 
+  updateDashboardKpiCards(data, sumOEE, sumAvail, sumPerf, sumQual, sumTargetOEE, sumUPH, sumTargetUPH, totalGood, totalAll);
+}
+// ==================== [KẾT THÚC KHUNG JS 5A] ====================
+// ==================== [BẮT ĐẦU KHUNG JS 5B: CẬP NHẬT THẺ KPI DASHBOARD OEE & UPH] ====================
+function updateDashboardKpiCards(data, sumOEE, sumAvail, sumPerf, sumQual, sumTargetOEE, sumUPH, sumTargetUPH, totalGood, totalAll) {
   const count = data.length || 1;
   const avgOEE = data.length ? (sumOEE / count).toFixed(1) : 0;
   const avgAvail = data.length ? (sumAvail / count).toFixed(1) : 0;
@@ -779,91 +906,18 @@ function renderDashboards(data) {
   document.getElementById('kpi-good').innerText = totalGood.toLocaleString();
   document.getElementById('kpi-ng').innerText = (totalAll - totalGood).toLocaleString();
 
-  document.querySelectorAll('.kpi-subcard').forEach((card, idx) => {
-    card.style.cursor = 'pointer';
-    card.onclick = () => { if (idx === 2) navigateToAction('uph', ''); else navigateToAction('records', ''); };
-  });
-
   if (typeof syncKpiDonutsAndNeonAlerts === 'function') syncKpiDonutsAndNeonAlerts();
   updateCharts(data);
 }
-// ==================== [KẾT THÚC KHUNG JS 4C] ====================
-// ==================== [BẮT ĐẦU KHUNG JS 5: CẢNH BÁO DỮ LIỆU BẤT THƯỜNG] ====================
+// ==================== [KẾT THÚC KHUNG JS 5B] ====================
+// ==================== [BẮT ĐẦU KHUNG JS 6A: TỔNG HỢP DỮ LIỆU NGÀY & PLUGIN SỐ LIỆU] ====================
 function getNeonStatusColor(actual, target) {
-  if (target <= 0 || actual >= target) return '#10b981';
-  if (actual >= target * 0.9) return '#f59e0b';
-  return '#ef4444';
+  if (target <= 0 || actual >= target) return '#059669';
+  if (actual >= target * 0.9) return '#d97706';
+  return '#dc2626';
 }
 
-function renderAnomalyAlertBanner(data) {
-  const lossPanel = document.getElementById('lossChart')?.closest('.chart-panel');
-  if (!lossPanel) return;
-
-  let alertBox = document.getElementById('oeeAnomalyAlertBox');
-  if (!alertBox) {
-    alertBox = document.createElement('div');
-    alertBox.id = 'oeeAnomalyAlertBox';
-    lossPanel.insertBefore(alertBox, lossPanel.querySelector('.chart-box'));
-  }
-
-  const badRecords = new Array();
-  data.forEach(r => {
-    const loss = calcLossBreakdown(r.Availability, r.Performance, r.Quality);
-    const check = detectDataAnomaly(r, loss);
-    if (check.isAnomaly) badRecords.push({ r, check });
-  });
-
-  if (badRecords.length === 0) {
-    alertBox.style.display = 'none';
-    alertBox.innerHTML = '';
-    return;
-  }
-
-  alertBox.style.cssText = 'display:block; margin-bottom:14px; padding:14px 16px; border-radius:14px; background:rgba(239,68,68,0.12); border:1px solid rgba(239,68,68,0.4);';
-
-  const listHtml = badRecords.map((item, idx) => {
-    const d = String(item.r.Date).substring(0, 10);
-    return `
-      <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:8px; padding:7px 0; border-top:${idx > 0 ? '1px dashed rgba(239,68,68,0.3)' : 'none'};">
-        <div style="font-size:12.5px;">
-          <strong style="color:#dc2626;">• ${d} (${item.r.Shift} - ${item.r.Process}):</strong>
-          <span>${item.check.issueText}</span>
-          <span style="display:block; color:var(--text-sub); font-weight:600;">👉 Cần xử lý: ${item.check.fixText}</span>
-        </div>
-        <div style="display:flex; gap:6px;">
-          <button type="button" class="action-chip-btn btn-fix-rec" data-idx="${idx}">✏️ Sửa bản ghi</button>
-          <button type="button" class="pill-reset-btn btn-fix-adm" data-proc="${item.r.Process}">⚙️ Kiểm tra C/T Admin</button>
-        </div>
-      </div>`;
-  }).join('');
-
-  alertBox.innerHTML = `
-    <div style="font-size:13.5px; font-weight:800; color:#dc2626; margin-bottom:6px;">
-      🚨 PHÁT HIỆN ${badRecords.length} BẢN GHI CÓ DỮ LIỆU BẤT THƯỜNG (OEE > 100% HOẶC LOSS ÂM / TỔNG > 100%)
-    </div>
-    ${listHtml}
-  `;
-
-  alertBox.querySelectorAll('.btn-fix-rec').forEach(btn => {
-    btn.onclick = () => {
-      const targetRec = badRecords.at(Number(btn.getAttribute('data-idx'))).r;
-      if (verifyEditPassword()) openEditInInputTab(targetRec);
-    };
-  });
-  alertBox.querySelectorAll('.btn-fix-adm').forEach(btn => {
-    btn.onclick = () => navigateToAction('admin', btn.getAttribute('data-proc'));
-  });
-}
-// ==================== [KẾT THÚC KHUNG JS 5] ====================
-// ==================== [BẮT ĐẦU KHUNG JS 6: BIỂU ĐỒ THEO NGÀY] ====================
-function updateCharts(data) {
-  if (typeof Chart === 'undefined') return;
-  renderAnomalyAlertBanner(data);
-
-  const isDark = document.body.classList.contains('dark-mode');
-  const textColor = isDark ? '#f1f5f9' : '#334155';
-  const axisLineColor = isDark ? 'rgba(241, 245, 249, 0.28)' : 'rgba(24, 26, 51, 0.25)';
-
+function aggregateDailyChartSeries(data) {
   const dailyMap = new Map();
   data.forEach(r => {
     const dayKey = String(r.Date).substring(0, 10);
@@ -906,11 +960,20 @@ function updateCharts(data) {
   });
 
   const padSlots = Math.max(0, 12 - labels.length);
-  const displayLabels = labels.concat(new Array(padSlots).fill(''));
-  const padNulls = new Array(padSlots).fill(null);
-
-  const oeePointColors = oeeVals.map((v, i) => v > 100 ? '#dc2626' : getNeonStatusColor(v, targetOeeVals.at(i)));
-  const uphPointColors = uphVals.map((v, i) => getNeonStatusColor(v, targetUphVals.at(i)));
+  return {
+    displayLabels: labels.concat(new Array(padSlots).fill('')),
+    padNulls: new Array(padSlots).fill(null),
+    oeeVals, targetOeeVals, oeeStack, aLossStack, pLossStack, qLossStack, uphVals, targetUphVals
+  };
+}
+// ==================== [KẾT THÚC KHUNG JS 6A] ====================
+// ==================== [BẮT ĐẦU KHUNG JS 6B: VẼ BIỂU ĐỒ NGÀY OEE LOSS, OEE & UPH] ====================
+function updateCharts(data) {
+  if (typeof Chart === 'undefined') return;
+  const isDark = document.body.classList.contains('dark-mode');
+  const textColor = isDark ? '#f8fafc' : '#0f172a';
+  const axisLineColor = isDark ? 'rgba(241, 245, 249, 0.25)' : 'rgba(15, 23, 42, 0.22)';
+  const s = aggregateDailyChartSeries(data);
 
   const directDataLabelsPlugin = {
     id: 'directDataLabels',
@@ -919,22 +982,21 @@ function updateCharts(data) {
       ctx.save();
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-
       if (chart.config.type === 'bar') {
-        ctx.font = 'bold 10px sans-serif';
-        ctx.fillStyle = '#ffffff';
+        ctx.font = 'bold 10.5px sans-serif';
+        ctx.fillStyle = isDark ? '#ffffff' : '#0f172a';
         chart.data.datasets.forEach((ds, dsIdx) => {
           const meta = chart.getDatasetMeta(dsIdx);
           if (meta.hidden) return;
           meta.data.forEach((bar, idx) => {
             const val = ds.data.at(idx);
-            if (val !== null && val !== undefined && Math.abs(Number(val)) >= 2.5) {
+            if (val !== null && val !== undefined && Math.abs(Number(val)) >= 4) {
               ctx.fillText(val + '%', bar.x, (bar.y + bar.base) / 2);
             }
           });
         });
       } else if (chart.config.type === 'line') {
-        ctx.font = 'bold 11px sans-serif';
+        ctx.font = 'bold 11.5px sans-serif';
         ctx.fillStyle = textColor;
         const meta = chart.getDatasetMeta(0);
         if (!meta.hidden) {
@@ -949,34 +1011,14 @@ function updateCharts(data) {
     }
   };
 
-  const neonGlowPlugin = {
-    id: 'neonGlow',
-    beforeDatasetDraw(chart, args) {
-      const ctx = chart.ctx;
-      ctx.save();
-      ctx.shadowColor = args.index === 0 ? 'rgba(0, 184, 117, 0.45)' : 'rgba(148, 163, 184, 0.25)';
-      ctx.shadowBlur = args.index === 0 ? 12 : 4;
-    },
-    afterDatasetDraw(chart) { chart.ctx.restore(); }
-  };
-
   const lineOptions = {
     responsive: true,
     maintainAspectRatio: false,
     layout: { padding: { top: 26, left: 6, right: 6 } },
-    onClick: (e, elements) => {
-      if (elements.length > 0) {
-        const clickedDate = sortedDays.at(elements.at(0).index);
-        if (clickedDate) {
-          document.getElementById('filterDate').value = clickedDate;
-          navigateToAction('records', '');
-        }
-      }
-    },
     plugins: { legend: { position: 'bottom', labels: { color: textColor, usePointStyle: true, font: { weight: '700' } } } },
     scales: {
-      x: { ticks: { color: textColor, font: { size: 11, weight: '700' }, maxRotation: 0 }, grid: { display: false }, border: { display: true, color: axisLineColor, width: 1.5 } },
-      y: { beginAtZero: true, ticks: { color: textColor }, grid: { display: false }, border: { display: true, color: axisLineColor, width: 1.5 } }
+      x: { ticks: { color: textColor, font: { size: 11.5, weight: '700' }, maxRotation: 0 }, grid: { display: false }, border: { display: true, color: axisLineColor } },
+      y: { beginAtZero: true, ticks: { color: textColor, font: { weight: '600' } }, grid: { display: false }, border: { display: true, color: axisLineColor } }
     }
   };
 
@@ -985,33 +1027,21 @@ function updateCharts(data) {
     type: 'bar',
     plugins: Array.of(directDataLabelsPlugin),
     data: {
-      labels: displayLabels,
+      labels: s.displayLabels,
       datasets: Array.of(
-        { label: 'OEE Đạt (%)', data: oeeStack.concat(padNulls), backgroundColor: '#00b875', borderRadius: 4, maxBarThickness: 34 },
-        { label: 'A Loss (Dừng máy %)', data: aLossStack.concat(padNulls), backgroundColor: '#ef4444', borderRadius: 4, maxBarThickness: 34 },
-        { label: 'P Loss (Tốc độ %)', data: pLossStack.concat(padNulls), backgroundColor: '#f97316', borderRadius: 4, maxBarThickness: 34 },
-        { label: 'Q Loss (Hàng lỗi %)', data: qLossStack.concat(padNulls), backgroundColor: '#6c63ff', borderRadius: 4, maxBarThickness: 34 }
+        { label: 'OEE Đạt (%)', data: s.oeeStack.concat(s.padNulls), backgroundColor: isDark ? '#10b981' : '#6faae0', borderRadius: 6, maxBarThickness: 32 },
+        { label: 'A Loss (Dừng máy %)', data: s.aLossStack.concat(s.padNulls), backgroundColor: isDark ? '#8b5cf6' : '#63cfc9', borderRadius: 6, maxBarThickness: 32 },
+        { label: 'P Loss (Tốc độ %)', data: s.pLossStack.concat(s.padNulls), backgroundColor: isDark ? '#2dd4bf' : '#76d794', borderRadius: 6, maxBarThickness: 32 },
+        { label: 'Q Loss (Hàng lỗi %)', data: s.qLossStack.concat(s.padNulls), backgroundColor: isDark ? '#f43f5e' : '#a3e685', borderRadius: 6, maxBarThickness: 32 }
       )
     },
     options: {
       responsive: true,
       maintainAspectRatio: false,
-      onClick: (e, elements) => {
-        if (elements.length > 0) {
-          const clickedDate = sortedDays.at(elements.at(0).index);
-          if (clickedDate) {
-            document.getElementById('filterDate').value = clickedDate;
-            navigateToAction('records', '');
-          }
-        }
-      },
-      plugins: {
-        legend: { position: 'bottom', labels: { color: textColor, usePointStyle: true, font: { weight: '700' } } },
-        tooltip: { mode: 'index', intersect: false, filter: item => item.raw !== null }
-      },
+      plugins: { legend: { position: 'bottom', labels: { color: textColor, usePointStyle: true, font: { weight: '700' } } } },
       scales: {
-        x: { stacked: true, ticks: { color: textColor, font: { size: 11, weight: '700' }, maxRotation: 0 }, grid: { display: false }, border: { display: true, color: axisLineColor, width: 1.5 } },
-        y: { stacked: true, beginAtZero: true, ticks: { color: textColor, callback: v => v + '%' }, grid: { display: false }, border: { display: true, color: axisLineColor, width: 1.5 } }
+        x: { stacked: true, ticks: { color: textColor, font: { size: 11.5, weight: '700' }, maxRotation: 0 }, grid: { display: false } },
+        y: { stacked: true, beginAtZero: true, ticks: { color: textColor, font: { weight: '600' }, callback: v => v + '%' }, grid: { display: false } }
       }
     }
   });
@@ -1019,12 +1049,12 @@ function updateCharts(data) {
   if (oeeChartInstance) oeeChartInstance.destroy();
   oeeChartInstance = new Chart(document.getElementById('oeeChart'), {
     type: 'line',
-    plugins: Array.of(neonGlowPlugin, directDataLabelsPlugin),
+    plugins: Array.of(directDataLabelsPlugin),
     data: {
-      labels: displayLabels,
+      labels: s.displayLabels,
       datasets: Array.of(
-        { label: 'OEE Trung Bình (%)', data: oeeVals.concat(padNulls), borderColor: '#00798c', backgroundColor: 'rgba(0, 121, 140, 0.14)', fill: true, tension: 0.35, borderWidth: 3.5, pointRadius: 6, pointHoverRadius: 9, pointBackgroundColor: oeePointColors, pointBorderColor: '#ffffff', pointBorderWidth: 2 },
-        { label: 'Target OEE (%)', data: targetOeeVals.concat(padNulls), borderColor: '#64748b', borderDash: new Array(6, 6), fill: false, borderWidth: 2, pointRadius: 0 }
+        { label: 'OEE Trung Bình (%)', data: s.oeeVals.concat(s.padNulls), borderColor: '#10b981', backgroundColor: 'rgba(16, 185, 129, 0.14)', fill: true, tension: 0.35, borderWidth: 3, pointRadius: 5, pointBackgroundColor: '#34d399', pointBorderColor: '#ffffff', pointBorderWidth: 2 },
+        { label: 'Target OEE (%)', data: s.targetOeeVals.concat(s.padNulls), borderColor: '#475569', borderDash: new Array(6, 6), fill: false, borderWidth: 2, pointRadius: 0 }
       )
     },
     options: lineOptions
@@ -1033,37 +1063,66 @@ function updateCharts(data) {
   if (uphChartInstance) uphChartInstance.destroy();
   uphChartInstance = new Chart(document.getElementById('uphChart'), {
     type: 'line',
-    plugins: Array.of(neonGlowPlugin, directDataLabelsPlugin),
+    plugins: Array.of(directDataLabelsPlugin),
     data: {
-      labels: displayLabels,
+      labels: s.displayLabels,
       datasets: Array.of(
-        { label: 'UPH Trung Bình', data: uphVals.concat(padNulls), borderColor: '#00b875', backgroundColor: 'rgba(0, 184, 117, 0.14)', fill: true, tension: 0.35, borderWidth: 3.5, pointRadius: 6, pointHoverRadius: 9, pointBackgroundColor: uphPointColors, pointBorderColor: '#ffffff', pointBorderWidth: 2 },
-        { label: 'Target UPH', data: targetUphVals.concat(padNulls), borderColor: '#64748b', borderDash: new Array(6, 6), fill: false, borderWidth: 2, pointRadius: 0 }
+        { label: 'UPH Trung Bình', data: s.uphVals.concat(s.padNulls), borderColor: '#10b981', backgroundColor: 'rgba(16, 185, 129, 0.14)', fill: true, tension: 0.35, borderWidth: 3, pointRadius: 5, pointBackgroundColor: '#34d399', pointBorderColor: '#ffffff', pointBorderWidth: 2 },
+        { label: 'Target UPH', data: s.targetUphVals.concat(s.padNulls), borderColor: '#475569', borderDash: new Array(6, 6), fill: false, borderWidth: 2, pointRadius: 0 }
       )
     },
     options: lineOptions
   });
 }
-// ==================== [KẾT THÚC KHUNG JS 6] ====================
-// ==================== [BẮT ĐẦU KHUNG JS 7: QUẢN LÝ ADMIN 4 CỘT & TÍNH THỜI GIAN 6H -> 6H MAI] ====================
-function renderAllAdminTables() {
+// ==================== [KẾT THÚC KHUNG JS 6B] ====================
+// ==================== [BẮT ĐẦU KHUNG JS 7A: RENDER BẢNG ADMIN 7 CỘT] ====================
+function renderAdminProcessTable() {
   const tbProc = document.getElementById('table-admin');
-  if (tbProc) {
-    tbProc.innerHTML = '';
-    adminData.forEach((item, idx) => {
-      const tr = tbProc.insertRow();
-      tr.insertCell().innerHTML = `<input type="text" value="${item.Process}" class="modern-input ed-p" style="font-weight:700">`;
-      tr.insertCell().innerHTML = `<input type="number" step="0.1" value="${item.CycleTime_Sec}" class="modern-input ed-c">`;
-      tr.insertCell().innerHTML = `<input type="number" value="${item.TargetUPH}" class="modern-input ed-u">`;
-      tr.insertCell().innerHTML = `<input type="number" value="${item.TargetOEE}" class="modern-input ed-o">`;
-      tr.insertCell().innerHTML = `<button type="button" class="del-btn">Xóa</button>`;
-      tr.querySelector('.ed-p').addEventListener('change', e => { isEditingAdmin = true; adminData.at(idx).Process = e.target.value; populateDropdowns(); });
-      tr.querySelector('.ed-c').addEventListener('change', e => { isEditingAdmin = true; adminData.at(idx).CycleTime_Sec = Number(e.target.value); });
-      tr.querySelector('.ed-u').addEventListener('change', e => { isEditingAdmin = true; adminData.at(idx).TargetUPH = Number(e.target.value); });
-      tr.querySelector('.ed-o').addEventListener('change', e => { isEditingAdmin = true; adminData.at(idx).TargetOEE = Number(e.target.value); });
-      tr.querySelector('.del-btn').addEventListener('click', () => { isEditingAdmin = true; adminData.splice(idx, 1); renderAllAdminTables(); populateDropdowns(); });
+  if (!tbProc) return;
+  tbProc.innerHTML = '';
+
+  adminData.forEach((item, idx) => {
+    const ct = toCleanNum(item.CycleTime_Sec, 0);
+    const uph = toCleanNum(item.TargetUPH, 0) || (ct > 0 ? +(3600 / ct).toFixed(1) : 0);
+    const price = toCleanNum(item.Price, 0);
+    const oee = toCleanNum(item.TargetOEE, 85);
+
+    item.CycleTime_Sec = ct;
+    item.TargetUPH = uph;
+    item.Price = price;
+    item.TargetOEE = oee;
+
+    const tr = tbProc.insertRow();
+    tr.insertCell().innerHTML = `<input type="text" value="${item.Process || ''}" class="modern-input ed-p" style="font-weight:700">`;
+    tr.insertCell().innerHTML = `<input type="text" value="${item.Project || ''}" placeholder="Project" class="modern-input ed-proj" style="font-weight:600; color:#0284c7">`;
+    tr.insertCell().innerHTML = `<input type="number" step="0.1" value="${ct}" class="modern-input ed-c">`;
+    tr.insertCell().innerHTML = `<input type="number" step="0.01" value="${price}" class="modern-input ed-price" style="font-weight:700; color:#059669">`;
+    tr.insertCell().innerHTML = `<input type="number" step="0.1" value="${uph}" class="modern-input ed-u">`;
+    tr.insertCell().innerHTML = `<input type="number" value="${oee}" class="modern-input ed-o">`;
+    tr.insertCell().innerHTML = `<button type="button" class="del-btn">Xóa</button>`;
+
+    tr.querySelector('.ed-p').addEventListener('change', e => { isEditingAdmin = true; adminData.at(idx).Process = e.target.value.trim(); populateDropdowns(); });
+    tr.querySelector('.ed-proj').addEventListener('change', e => { isEditingAdmin = true; adminData.at(idx).Project = e.target.value.trim(); populateDropdowns(); });
+    tr.querySelector('.ed-c').addEventListener('change', e => {
+      isEditingAdmin = true;
+      const newCt = toCleanNum(e.target.value, 0);
+      adminData.at(idx).CycleTime_Sec = newCt;
+      if (newCt > 0) {
+        const calcU = +(3600 / newCt).toFixed(1);
+        adminData.at(idx).TargetUPH = calcU;
+        tr.querySelector('.ed-u').value = calcU;
+      }
     });
-  }
+    tr.querySelector('.ed-price').addEventListener('change', e => { isEditingAdmin = true; adminData.at(idx).Price = toCleanNum(e.target.value, 0); });
+    tr.querySelector('.ed-u').addEventListener('change', e => { isEditingAdmin = true; adminData.at(idx).TargetUPH = toCleanNum(e.target.value, 0); });
+    tr.querySelector('.ed-o').addEventListener('change', e => { isEditingAdmin = true; adminData.at(idx).TargetOEE = toCleanNum(e.target.value, 85); });
+    tr.querySelector('.del-btn').addEventListener('click', () => { isEditingAdmin = true; adminData.splice(idx, 1); renderAllAdminTables(); populateDropdowns(); });
+  });
+}
+// ==================== [KẾT THÚC KHUNG JS 7A] ====================
+// ==================== [BẮT ĐẦU KHUNG JS 7B: RENDER BẢNG CODE NG, DT & PHẢN HỒI] ====================
+function renderAllAdminTables() {
+  renderAdminProcessTable();
 
   const tbNG = document.getElementById('table-admin-ng');
   if (tbNG) {
@@ -1072,8 +1131,8 @@ function renderAllAdminTables() {
       const tr = tbNG.insertRow();
       tr.insertCell().innerHTML = `<input type="text" value="${item.Code || ''}" class="modern-input ed-ngc" style="font-weight:700">`;
       tr.insertCell().innerHTML = `<input type="text" value="${item.Name || ''}" class="modern-input ed-ngn">`;
-      tr.insertCell().innerHTML = `<input type="text" value="${item.Cause || ''}" placeholder="Nhập nguyên nhân..." class="modern-input ed-ngcause">`;
-      tr.insertCell().innerHTML = `<input type="text" value="${item.Action || ''}" placeholder="Nhập cách khắc phục..." class="modern-input ed-ngact">`;
+      tr.insertCell().innerHTML = `<input type="text" value="${item.Cause || ''}" placeholder="Nguyên nhân..." class="modern-input ed-ngcause">`;
+      tr.insertCell().innerHTML = `<input type="text" value="${item.Action || ''}" placeholder="Khắc phục..." class="modern-input ed-ngact">`;
       tr.insertCell().innerHTML = `<button type="button" class="del-btn">Xóa</button>`;
       tr.querySelector('.ed-ngc').addEventListener('change', e => { isEditingAdmin = true; codeNGData.at(idx).Code = e.target.value.trim(); updateInputCodeDropdowns(); });
       tr.querySelector('.ed-ngn').addEventListener('change', e => { isEditingAdmin = true; codeNGData.at(idx).Name = e.target.value.trim(); updateInputCodeDropdowns(); });
@@ -1116,7 +1175,7 @@ function renderFeedbackTable() {
     row.insertCell().innerHTML = `<span style="font-size:12px; opacity:0.75">${fb.Timestamp}</span>`;
     row.insertCell().innerHTML = `<strong>${fb.Process}</strong>`;
     row.insertCell().innerText = fb.Sender;
-    row.insertCell().innerHTML = `<span class="badge-fail" style="background:rgba(14,165,233,0.15); color:#0284c7">${fb.Category}</span>`;
+    row.insertCell().innerHTML = `<span class="badge-fail">${fb.Category}</span>`;
     row.insertCell().innerText = fb.Content;
   });
 }
@@ -1129,37 +1188,44 @@ function calcMinutes(startStr, endStr, breakMin = 0) {
   if (diff <= 0) diff += 24 * 60;
   return Math.max(0, diff - Number(breakMin || 0));
 }
-// ==================== [KẾT THÚC KHUNG JS 7] ====================
-// ==================== [BẮT ĐẦU KHUNG JS 8: SỰ KIỆN TAB AN TOÀN, BỘ LỌC & KHÓA ADMIN] ====================
+// ==================== [KẾT THÚC KHUNG JS 7B] ====================
+// ==================== [BẮT ĐẦU KHUNG JS 8A: SỰ KIỆN MENU TOÀN CỤC & BỘ LỌC] ====================
+document.addEventListener('click', function(e) {
+  const navBtn = e.target.closest('.pill-btn[data-tab]');
+  if (navBtn) {
+    e.preventDefault();
+    const tabName = navBtn.getAttribute('data-tab');
+    switchToTab(tabName);
+    return;
+  }
+
+  if (e.target.closest('#btnSyncNow')) {
+    isEditingAdmin = false;
+    manualSync();
+    return;
+  }
+
+  if (e.target.closest('#btnTheme')) {
+    document.body.classList.toggle('dark-mode');
+    const isDark = document.body.classList.contains('dark-mode');
+    const btnTheme = document.getElementById('btnTheme');
+    if (btnTheme) btnTheme.innerText = isDark ? "☀️ Light Mode" : "🌙 Dark Mode";
+    localStorage.setItem('themeMode', isDark ? 'dark' : 'light');
+    applyFilters();
+  }
+});
+
 document.addEventListener("DOMContentLoaded", function() {
   const dateInput = document.getElementById('inpDate');
   if (dateInput) dateInput.valueAsDate = new Date();
 
   if (localStorage.getItem('themeMode') === 'dark') {
     document.body.classList.add('dark-mode');
-    document.getElementById('btnTheme').innerText = "☀️ Light Mode";
+    if (document.getElementById('btnTheme')) document.getElementById('btnTheme').innerText = "☀️ Light Mode";
   }
 
-  document.querySelectorAll('.pill-btn[data-tab]').forEach(btn => {
-    btn.onclick = function() {
-      const tabName = this.getAttribute('data-tab');
-      if (tabName === 'admin' && !verifyEditPassword()) return;
-
-      const targetTabEl = document.getElementById('tab-' + tabName);
-      if (!targetTabEl) return;
-
-      document.querySelectorAll('.tab-content').forEach(el => el.style.display = 'none');
-      document.querySelectorAll('.pill-btn').forEach(el => el.classList.remove('active'));
-      targetTabEl.style.display = 'block';
-      this.classList.add('active');
-
-      const filterEl = document.getElementById('filterBar');
-      if (filterEl) {
-        filterEl.style.display = Array.of('oee', 'uph', 'downtime', 'ng', 'records').includes(tabName) ? 'flex' : 'none';
-      }
-      applyFilters();
-    };
-  });
+  document.getElementById('inpProject')?.addEventListener('change', syncInputProcessesByProject);
+  document.getElementById('inpProcess')?.addEventListener('change', updateInputStandardPreview);
 
   document.getElementById('btnSaveNewPass')?.addEventListener('click', () => {
     const oldInp = document.getElementById('admOldPass');
@@ -1174,21 +1240,14 @@ document.addEventListener("DOMContentLoaded", function() {
     alert("✅ Đã đổi mật khẩu thành công!");
   });
 
-  document.getElementById('btnTheme').onclick = function() {
-    document.body.classList.toggle('dark-mode');
-    const isDark = document.body.classList.contains('dark-mode');
-    this.innerText = isDark ? "☀️ Light Mode" : "🌙 Dark Mode";
-    localStorage.setItem('themeMode', isDark ? 'dark' : 'light');
-    applyFilters();
-  };
-  document.getElementById('btnSyncNow').onclick = () => { isEditingAdmin = false; manualSync(); };
-
-  Array.of('filterYear', 'filterMonth', 'filterDate', 'filterShift', 'filterProcess').forEach(id => {
+  Array.of('filterYear', 'filterMonth', 'filterDate', 'filterShift', 'filterProject', 'filterProcess').forEach(id => {
     document.getElementById(id)?.addEventListener('change', applyFilters);
   });
   document.getElementById('searchRecordText')?.addEventListener('input', applyFilters);
   document.getElementById('btnResetFilter')?.addEventListener('click', () => {
-    Array.of('filterProcess', 'filterShift', 'filterMonth', 'filterYear').forEach(id => document.getElementById(id).value = 'ALL');
+    Array.of('filterProject', 'filterProcess', 'filterShift', 'filterMonth', 'filterYear').forEach(id => {
+      if (document.getElementById(id)) document.getElementById(id).value = 'ALL';
+    });
     const fd = document.getElementById('filterDate');
     if (fd) { fd.value = ''; fd.type = 'text'; }
     if (document.getElementById('searchRecordText')) document.getElementById('searchRecordText').value = '';
@@ -1200,7 +1259,8 @@ document.addEventListener("DOMContentLoaded", function() {
     const wb = XLSX.utils.table_to_book(document.getElementById('table-records').parentElement, { sheet: "DuLieuSanXuat" });
     XLSX.writeFile(wb, "Bao_Cao_Du_Lieu_San_Xuat.xlsx");
   });
-
+// ==================== [KẾT THÚC KHUNG JS 8A] ====================
+// ==================== [BẮT ĐẦU KHUNG JS 8B: DÒNG ĐỘNG FORM NHẬP LIỆU & LƯU SẢN LƯỢNG] ====================
   function updateTotalNG() {
     let sum = 0;
     document.querySelectorAll('#ngDetailBody .ng-qty').forEach(inp => sum += Number(inp.value || 0));
@@ -1233,38 +1293,16 @@ document.addEventListener("DOMContentLoaded", function() {
     tbody.appendChild(tr); updateInputCodeDropdowns();
   });
 
-  const shiftTimeMinutes = (tStr, addM) => {
-    if (!tStr) return '';
-    const p = tStr.split(':').map(Number);
-    const total = (p.at(0) * 60 + p.at(1) + addM + 1440) % 1440;
-    return `${String(Math.floor(total / 60)).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}`;
-  };
-
-  document.addEventListener('change', e => {
-    const target = e.target;
-    if (!target || target.type !== 'time') return;
-    if (target.id === 'outStartTime') {
-      const sEl = document.getElementById('outStartTime'), eEl = document.getElementById('outEndTime');
-      if (sEl && eEl && sEl.value) {
-        eEl.removeAttribute('min');
-        if (!eEl.value) eEl.value = shiftTimeMinutes(sEl.value, 510);
-      }
-      return;
-    }
-    const row = target.closest('tr');
-    if (!row) return;
-    const sInp = row.querySelector('.dt-start, .pdt-start'), eInp = row.querySelector('.dt-end, .pdt-end');
-    if (target === sInp && sInp.value && eInp && !eInp.value) eInp.value = shiftTimeMinutes(sInp.value, 15);
-  });
-// ==================== [KẾT THÚC KHUNG JS 8] ====================
-// ==================== [BẮT ĐẦU KHUNG JS 9A: SUBMIT FORM SẢN LƯỢNG & PHẢN HỒI] ====================
   document.getElementById('prodForm')?.addEventListener('submit', async function(e) {
     e.preventDefault();
     const btn = document.getElementById('btnSubmitProd');
     btn.disabled = true; btn.innerText = "⏳ Đang tính toán & lưu...";
 
     const selectedProc = document.getElementById('inpProcess').value;
-    const std = adminData.find(x => x.Process === selectedProc) || { CycleTime_Sec: 10, TargetOEE: 85, TargetUPH: 300 };
+    const selectedProj = document.getElementById('inpProject')?.value || '';
+    const std = findAdminStandard(selectedProc, selectedProj);
+    const finalProj = selectedProj || std.Project || '';
+
     const startTimeVal = document.getElementById('outStartTime').value;
     const endTimeVal = document.getElementById('outEndTime').value;
     const shiftBreakVal = Number(document.getElementById('outBreakMin')?.value || 0);
@@ -1311,79 +1349,90 @@ document.addEventListener("DOMContentLoaded", function() {
     }
 
     const item = {
-      Date: document.getElementById('inpDate').value, Shift: document.getElementById('inpShift').value,
-      Process: selectedProc, mode: saveMode,
-      CycleTime_Sec: Number(std.CycleTime_Sec), TargetOEE: Number(std.TargetOEE),
+      Date: document.getElementById('inpDate').value,
+      Shift: document.getElementById('inpShift').value,
+      Project: finalProj,
+      Process: selectedProc,
+      mode: saveMode,
+      CycleTime_Sec: Number(std.CycleTime_Sec),
+      TargetOEE: Number(std.TargetOEE || 85),
       TargetUPH: calcTargetUphFromOutputAndCT(goodQty, std.CycleTime_Sec),
-      PlanTime_Min: planTime, DownTime_Min: totalDownTime, TotalQty: totalQty, GoodQty: goodQty,
-      NgDetails: formatDetailText(ngDetails), DtDetails: formatDetailText(dtDetails), PlanDtDetails: formatDetailText(planDtDetails),
-      ShiftStart: `${startTimeVal}|${shiftBreakVal}`, ShiftEnd: endTimeVal,
-      DtHistory: dtHistArr.join(' | '), PlanDtHistory: pdtHistArr.join(' | ')
+      Price: Number(std.Price || 0),
+      PlanTime_Min: planTime,
+      DownTime_Min: totalDownTime,
+      TotalQty: totalQty,
+      GoodQty: goodQty,
+      NgDetails: formatDetailText(ngDetails),
+      DtDetails: formatDetailText(dtDetails),
+      PlanDtDetails: formatDetailText(planDtDetails),
+      ShiftStart: `${startTimeVal}|${shiftBreakVal}`,
+      ShiftEnd: endTimeVal,
+      DtHistory: dtHistArr.join(' | '),
+      PlanDtHistory: pdtHistArr.join(' | ')
     };
 
     if (!API_URL) {
-      const dateObj = new Date(item.Date);
-      let idx = rawData.findIndex(x => String(x.Date).substring(0, 10) === item.Date && x.Shift === item.Shift && x.Process === item.Process);
-      if (idx > -1 && saveMode !== 'overwrite') {
-        item.PlanTime_Min += Number(rawData.at(idx).PlanTime_Min); item.DownTime_Min += Number(rawData.at(idx).DownTime_Min);
-        item.TotalQty += Number(rawData.at(idx).TotalQty); item.GoodQty += Number(rawData.at(idx).GoodQty);
-      }
-      const runTime = Math.max(0, item.PlanTime_Min - item.DownTime_Min);
-      const avail = item.PlanTime_Min > 0 ? runTime / item.PlanTime_Min : 0;
-      const perf = runTime > 0 ? (item.TotalQty * item.CycleTime_Sec) / (runTime * 60) : 0;
-      const qual = item.TotalQty > 0 ? item.GoodQty / item.TotalQty : 0;
-      const record = {
-        ...item, Month: dateObj.getMonth() + 1, Year: dateObj.getFullYear(),
-        OEE: (avail * perf * qual * 100).toFixed(2), Availability: (avail * 100).toFixed(2),
-        Performance: (perf * 100).toFixed(2), Quality: (qual * 100).toFixed(2),
-        ActualUPH: runTime > 0 ? (item.GoodQty / (runTime / 60)).toFixed(1) : "0"
-      };
-      if (idx > -1) rawData.splice(idx, 1, record); else rawData.push(record);
-    } else {
-      const formBody = new URLSearchParams();
-      formBody.append('payload', JSON.stringify({ action: 'saveProduction', data: item }));
-      await fetch(API_URL, { method: 'POST', mode: 'no-cors', body: formBody });
+      alert("⚠️ Chưa gắn link API_URL của Google Apps Script!");
+      btn.disabled = false;
+      btn.innerText = "💾 Lưu & Đồng Bộ Lên Google Sheet";
+      return;
     }
 
-    alert(editingRecordMode ? "✅ Đã cập nhật lại bản ghi đã sửa!" : "✅ Đã lưu dữ liệu sản xuất!");
+    const formBody = new URLSearchParams();
+    formBody.append('payload', JSON.stringify({ action: 'saveProduction', data: item }));
+    await fetch(API_URL, { method: 'POST', mode: 'no-cors', body: formBody });
+
+    alert(editingRecordMode ? "✅ Đã cập nhật lại bản ghi đã sửa!" : "✅ Đã lưu dữ liệu sản xuất lên Google Sheet!");
     resetInputFormToNew();
     btn.disabled = false;
     lastDataSnapshot = "";
-    setTimeout(manualSync, 1200);
+    setTimeout(manualSync, 800);
   });
-
+// ==================== [KẾT THÚC KHUNG JS 8B] ====================
+// ==================== [BẮT ĐẦU KHUNG JS 9A: PHẢN HỒI, NÚT ADMIN & LOAD EXCEL 4 CỘT] ====================
   document.getElementById('fbForm')?.addEventListener('submit', async function(e) {
     e.preventDefault();
     const fb = { Timestamp: new Date().toLocaleString('vi-VN'), Process: document.getElementById('fbProcess').value, Sender: document.getElementById('fbSender').value, Category: document.getElementById('fbCategory').value, Content: document.getElementById('fbContent').value };
-    if (!API_URL) feedbackData.push(fb);
-    else { const formBody = new URLSearchParams(); formBody.append('payload', JSON.stringify({ action: 'saveFeedback', data: fb })); await fetch(API_URL, { method: 'POST', mode: 'no-cors', body: formBody }); }
-    alert("✅ Đã gửi phản hồi!"); document.getElementById('fbContent').value = ''; setTimeout(manualSync, 1200);
+    if (API_URL) {
+      const formBody = new URLSearchParams();
+      formBody.append('payload', JSON.stringify({ action: 'saveFeedback', data: fb }));
+      await fetch(API_URL, { method: 'POST', mode: 'no-cors', body: formBody });
+    }
+    alert("✅ Đã gửi phản hồi!");
+    document.getElementById('fbContent').value = '';
+    setTimeout(manualSync, 800);
   });
-// ==================== [KẾT THÚC KHUNG JS 9A] ====================
-// ==================== [BẮT ĐẦU KHUNG JS 9B: QUẢN LÝ ADMIN, EXCEL 4 CỘT & KHỞI CHẠY] ====================
+
   document.getElementById('btnClearProc')?.addEventListener('click', () => { if (confirm("Xóa toàn bộ Công đoạn?")) { isEditingAdmin = true; adminData = new Array(); renderAllAdminTables(); populateDropdowns(); } });
   document.getElementById('btnClearNG')?.addEventListener('click', () => { if (confirm("Xóa toàn bộ Code NG?")) { isEditingAdmin = true; codeNGData = new Array(); renderAllAdminTables(); } });
   document.getElementById('btnClearDT')?.addEventListener('click', () => { if (confirm("Xóa toàn bộ Code Dừng Máy?")) { isEditingAdmin = true; codeDTData = new Array(); renderAllAdminTables(); } });
 
   document.getElementById('btnAddAdmin')?.addEventListener('click', () => {
-    const proc = document.getElementById('admProcess').value.trim();
+    const proc = (document.getElementById('admProcess')?.value || '').trim();
     const proj = (document.getElementById('admProject')?.value || '').trim();
-    const cyc = Number(document.getElementById('admCycle').value || 0);
-    const price = Number(document.getElementById('admPrice')?.value || 0);
-    if (!proc || cyc <= 0) return alert("Nhập đủ Công đoạn và Cycle time!");
+    const cyc = toCleanNum(document.getElementById('admCycle')?.value, 0);
+    const price = toCleanNum(document.getElementById('admPrice')?.value, 0);
+    const oee = toCleanNum(document.getElementById('admOEE')?.value, 85);
+    if (!proc || cyc <= 0) return alert("⚠️ Nhập đủ Tên công đoạn và Cycle time (giây)!");
+
+    const calcUph = +(3600 / cyc).toFixed(1);
     isEditingAdmin = true;
-    const autoUph = +(3600 / cyc).toFixed(1);
-    const idx = adminData.findIndex(x => x.Process.toLowerCase() === proc.toLowerCase() && (x.Project || '').toLowerCase() === proj.toLowerCase());
-    const rec = { Process: proc, Project: proj, CycleTime_Sec: cyc, TargetUPH: autoUph, Price: price, TargetOEE: 85 };
-    if (idx > -1) adminData.splice(idx, 1, rec); else adminData.push(rec);
-    renderAllAdminTables();
-    populateDropdowns();
-    Array.of('admProcess', 'admProject', 'admCycle', 'admPrice').forEach(id => { if (document.getElementById(id)) document.getElementById(id).value = ''; });
+    const idx = adminData.findIndex(x =>
+      String(x.Process || '').trim().toLowerCase() === proc.toLowerCase() &&
+      String(x.Project || '').trim().toLowerCase() === proj.toLowerCase()
+    );
+    const newItem = { Process: proc, Project: proj, CycleTime_Sec: cyc, TargetUPH: calcUph, Price: price, TargetOEE: oee };
+    if (idx > -1) adminData.splice(idx, 1, newItem); else adminData.push(newItem);
+
+    renderAllAdminTables(); populateDropdowns();
+    Array.of('admProcess', 'admProject', 'admCycle', 'admPrice').forEach(id => {
+      if (document.getElementById(id)) document.getElementById(id).value = '';
+    });
   });
 
   document.getElementById('btnAddNG')?.addEventListener('click', () => {
-    const c = document.getElementById('admNgCode').value.trim();
-    const n = document.getElementById('admNgName').value.trim();
+    const c = (document.getElementById('admNgCode')?.value || '').trim();
+    const n = (document.getElementById('admNgName')?.value || '').trim();
     const cause = (document.getElementById('admNgCause')?.value || '').trim();
     const act = (document.getElementById('admNgAction')?.value || '').trim();
     if (!c || !n) return alert("Nhập đủ Code NG và Tên lỗi!");
@@ -1396,14 +1445,15 @@ document.addEventListener("DOMContentLoaded", function() {
   });
 
   document.getElementById('btnAddDT')?.addEventListener('click', () => {
-    const c = document.getElementById('admDtCode').value.trim(), n = document.getElementById('admDtName').value.trim();
+    const c = (document.getElementById('admDtCode')?.value || '').trim();
+    const n = (document.getElementById('admDtName')?.value || '').trim();
     if (!c || !n) return alert("Nhập đủ Code dừng máy và Tên lỗi!");
     isEditingAdmin = true; codeDTData.push({ Code: c, Name: n }); renderAllAdminTables();
     document.getElementById('admDtCode').value = ''; document.getElementById('admDtName').value = '';
   });
 
   document.getElementById('btnSyncAllAdmin')?.addEventListener('click', async () => {
-    if (!API_URL) return alert("⚠️ Bạn chưa dán link Web App Google Apps Script vào biến API_URL ở dòng 2!");
+    if (!API_URL) return alert("⚠️ Bạn chưa dán link Web App Google Apps Script vào biến API_URL!");
     const btn = document.getElementById('btnSyncAllAdmin');
     btn.disabled = true; btn.innerText = "⏳ Đang lưu lên Google Sheet...";
     try {
@@ -1412,7 +1462,7 @@ document.addEventListener("DOMContentLoaded", function() {
       await fetch(API_URL, { method: 'POST', mode: 'no-cors', body: formBody });
       isEditingAdmin = false;
       alert("✅ Đã đồng bộ toàn bộ 3 danh mục lên Google Sheet!");
-      setTimeout(manualSync, 1500);
+      setTimeout(manualSync, 1000);
     } catch (err) { alert("❌ Lỗi đồng bộ: " + err.message); }
     finally { btn.disabled = false; btn.innerText = "☁️ Lưu Toàn Bộ Lên Google Sheet"; }
   });
@@ -1436,21 +1486,23 @@ document.addEventListener("DOMContentLoaded", function() {
   handleFileUpload('excelProcInput', rawRows => {
     let count = 0;
     rawRows.forEach(r => {
-      const p = String(r.at(0) || '').trim();
-      const proj = String(r.at(1) || '').trim();
-      const cyc = Number(String(r.at(2) || '').replace(',', '.'));
-      const price = Number(String(r.at(3) || '0').replace(/[^0-9.-]/g, ''));
-      if (!p || p.toLowerCase().includes('công đoạn') || p.toLowerCase().includes('process') || isNaN(cyc) || cyc <= 0) return;
+      const p = String(r.at(0) || '').replace(/\r?\n/g, ' ').trim();
+      const proj = String(r.at(1) || '').replace(/\r?\n/g, ' ').trim();
+      const cyc = toCleanNum(r.at(2), 0);
+      const price = toCleanNum(r.at(3), 0);
+      if (!p || p.toLowerCase() === 'process' || cyc <= 0) return;
 
-      const autoUph = +(3600 / cyc).toFixed(1);
-      const item = { Process: p, Project: proj, CycleTime_Sec: cyc, TargetUPH: autoUph, Price: isNaN(price) ? 0 : price, TargetOEE: 85 };
-      const idx = adminData.findIndex(x => x.Process.toLowerCase() === p.toLowerCase() && (x.Project || '').toLowerCase() === proj.toLowerCase());
+      const calcUph = +(3600 / cyc).toFixed(1);
+      const item = { Process: p, Project: proj, CycleTime_Sec: cyc, TargetUPH: calcUph, Price: price, TargetOEE: 85 };
+      const idx = adminData.findIndex(x =>
+        String(x.Process || '').trim().toLowerCase() === p.toLowerCase() &&
+        String(x.Project || '').trim().toLowerCase() === proj.toLowerCase()
+      );
       if (idx > -1) adminData.splice(idx, 1, item); else adminData.push(item);
       count++;
     });
-    renderAllAdminTables();
-    populateDropdowns();
-    alert(`✅ Đã nạp chuẩn ${count} dòng (Công đoạn | Project | C/T | Price $)!`);
+    renderAllAdminTables(); populateDropdowns();
+    alert(`✅ Đã nạp ${count} công đoạn (kèm Project & Price $)!\nBấm "☁️ Lưu Toàn Bộ Lên Google Sheet" để lưu lại.`);
   });
 
   handleFileUpload('excelNGInput', rawRows => {
@@ -1465,7 +1517,7 @@ document.addEventListener("DOMContentLoaded", function() {
       if (idx > -1) codeNGData.splice(idx, 1, item); else codeNGData.push(item);
       count++;
     });
-    renderAllAdminTables(); alert(`✅ Đã nạp ${count} Code NG (kèm Nguyên nhân & Khắc phục)!`);
+    renderAllAdminTables(); alert(`✅ Đã nạp ${count} Code NG!`);
   });
 
   handleFileUpload('excelDTInput', rawRows => {
@@ -1479,7 +1531,9 @@ document.addEventListener("DOMContentLoaded", function() {
     });
     renderAllAdminTables(); alert(`✅ Đã nạp ${count} Code dừng máy!`);
   });
+// ==================== [KẾT THÚC KHUNG JS 9A] ====================
 
+// ==================== [BẮT ĐẦU KHUNG JS 9B: BỘ LỌC BIỂU ĐỒ CÔNG ĐOẠN & KHỞI CHẠY 0MS] ====================
   document.getElementById('btnProcOeeSelect')?.addEventListener('click', () => {
     const b = document.getElementById('procOeeMultiBox');
     if (b) b.style.display = b.style.display === 'none' ? 'flex' : 'none';
@@ -1507,450 +1561,13 @@ document.addEventListener("DOMContentLoaded", function() {
     updateProcUphChartOnly();
   });
 
+  // 1. Nạp dữ liệu tức thì từ bộ nhớ đệm 0ms -> Không khóa thao tác lúc mở trang
   applyCachedDataInstantly();
+  // 2. Gọi đồng bộ ngầm với Google Sheet ngay lập tức (không chờ 30s)
   fetchAllData(true);
 });
 // ==================== [KẾT THÚC KHUNG JS 9B] ====================
-
-// ==================== [BẮT ĐẦU KHUNG JS 10A-1: BIỂU ĐỒ TOP CÔNG ĐOẠN] ====================
-let dtParetoChartInst = null;
-let dtProcBarChartInst = null;
-let ngParetoChartInst = null;
-let ngProcBarChartInst = null;
-
-function drawHorizontalTopProcChart(canvasId, instRef, labels, values, unitSuffix, barColor, textColor) {
-  const canvas = document.getElementById(canvasId);
-  if (!canvas || typeof Chart === 'undefined') return instRef;
-  if (instRef) instRef.destroy();
-
-  const hLabelPlugin = {
-    id: canvasId + '_hlabels',
-    afterDatasetsDraw(chart) {
-      const ctx = chart.ctx;
-      ctx.save();
-      ctx.font = 'bold 11px sans-serif';
-      ctx.fillStyle = textColor;
-      ctx.textBaseline = 'middle';
-      const meta = chart.getDatasetMeta(0);
-      if (meta && !meta.hidden) {
-        meta.data.forEach((bar, idx) => {
-          const v = chart.data.datasets.at(0).data.at(idx);
-          if (v > 0) ctx.fillText(v + unitSuffix, bar.x + 8, bar.y);
-        });
-      }
-      ctx.restore();
-    }
-  };
-
-  return new Chart(canvas, {
-    type: 'bar',
-    plugins: Array.of(hLabelPlugin),
-    data: {
-      labels,
-      datasets: Array.of({
-        label: unitSuffix === 'p' ? 'Phút dừng máy' : 'Tỉ lệ hàng hư (%)',
-        data: values,
-        backgroundColor: barColor,
-        borderRadius: 8,
-        maxBarThickness: 28
-      })
-    },
-    options: {
-      indexAxis: 'y',
-      responsive: true,
-      maintainAspectRatio: false,
-      layout: { padding: { right: 48 } },
-      plugins: { legend: { display: false } },
-      scales: {
-        x: { beginAtZero: true, ticks: { color: textColor }, grid: { display: false } },
-        y: { ticks: { color: textColor, font: { size: 11, weight: '700' } }, grid: { display: false } }
-      }
-    }
-  });
-}
-// ==================== [KẾT THÚC KHUNG JS 10A-1] ====================
-// ==================== [BẮT ĐẦU KHUNG JS 10A-2: TÍNH MTTR, MTBF & VẼ PARETO DOWNTIME] ====================
-function renderDeepDowntimeTab(data, textColor, gridColor) {
-  const dtMap = new Map();
-  const procDtMap = new Map();
-  let totalUnplannedMin = 0, totalPlanShiftMin = 0, totalDtEvents = 0;
-
-  data.forEach(r => {
-    const rowDown = Number(r.DownTime_Min || 0);
-    totalUnplannedMin += rowDown;
-    totalPlanShiftMin += Number(r.PlanTime_Min || 0);
-    if (rowDown > 0) procDtMap.set(r.Process, (procDtMap.get(r.Process) || 0) + rowDown);
-
-    const dtItems = parseHistoryString(r.DtHistory, r.DtDetails);
-    if (dtItems.length > 0) {
-      dtItems.forEach(item => {
-        const code = (item.code || 'KHÁC').trim();
-        let mins = (item.start && item.end) ? calcMinutes(item.start, item.end, item.breakMin || 0) : 0;
-        if (mins <= 0) {
-          const m = String(r.DtDetails || '').match(new RegExp(`${code}\\s*\\((\\d+)p\\)`));
-          mins = m ? Number(m.at(1)) : rowDown;
-        }
-        if (mins <= 0 && !item.code) return;
-        totalDtEvents++;
-        if (!dtMap.has(code)) dtMap.set(code, { code, mins: 0, count: 0, procs: new Set() });
-        const e = dtMap.get(code); e.mins += mins; e.count += 1; e.procs.add(r.Process);
-      });
-    } else if (rowDown > 0) {
-      totalDtEvents++;
-      if (!dtMap.has('CHƯA_MÃ')) dtMap.set('CHƯA_MÃ', { code: 'CHƯA_MÃ', mins: 0, count: 0, procs: new Set() });
-      const e = dtMap.get('CHƯA_MÃ'); e.mins += rowDown; e.count += 1; e.procs.add(r.Process);
-    }
-  });
-
-  const sortedDt = Array.from(dtMap.values()).sort((a, b) => b.mins - a.mins);
-  const dtRatio = totalPlanShiftMin > 0 ? +((totalUnplannedMin / totalPlanShiftMin) * 100).toFixed(1) : 0;
-  const totalRunMin = Math.max(0, totalPlanShiftMin - totalUnplannedMin);
-
-  const mttrVal = totalDtEvents > 0 ? +(totalUnplannedMin / totalDtEvents).toFixed(1) : 0;
-  const mtbfVal = totalDtEvents > 0 ? Math.round(totalRunMin / totalDtEvents) : totalRunMin;
-  const inherentAvail = (mtbfVal + mttrVal) > 0 ? +((mtbfVal / (mtbfVal + mttrVal)) * 100).toFixed(1) : 100;
-
-  const topDt = sortedDt.at(0);
-  const topDtPct = (topDt && totalUnplannedMin > 0) ? +((topDt.mins / totalUnplannedMin) * 100).toFixed(1) : 0;
-  const topDtInfo = topDt ? codeDTData.find(x => x.Code === topDt.code) : null;
-
-  if (document.getElementById('dt-kpi-total')) {
-    document.getElementById('dt-kpi-total').innerText = `${totalUnplannedMin.toLocaleString()}p`;
-    document.getElementById('dt-kpi-count').innerText = `${totalDtEvents} lần dừng (${dtRatio}% tổng ca)`;
-
-    document.getElementById('dt-kpi-plan').innerText = `${mttrVal}p`;
-    const mttrStatus = mttrVal === 0 ? 'Không có sự cố dừng máy' : (mttrVal <= 15 ? '✅ Đạt chuẩn TPM (< 15p/lần)' : (mttrVal <= 30 ? '⚠️ Hơi chậm (15–30p/lần)' : '🚨 Sửa chậm (> 30p/lần)'));
-    if (document.getElementById('dt-kpi-mttr-sub')) document.getElementById('dt-kpi-mttr-sub').innerText = mttrStatus;
-
-    document.getElementById('dt-kpi-top-code').innerText = topDt ? `${topDt.code} (${topDt.mins}p)` : '-';
-    document.getElementById('dt-kpi-top-name').innerText = topDtInfo ? topDtInfo.Name : (topDt ? 'Chưa đặt tên trong Admin' : 'Không có dừng máy');
-
-    document.getElementById('dt-kpi-avg').innerText = `${mtbfVal.toLocaleString()}p`;
-    const mtbfStatus = totalDtEvents === 0 ? 'Máy chạy liên tục ổn định' : (mtbfVal >= 240 ? '✅ Tin cậy cao (≥ 240p)' : (mtbfVal >= 120 ? '⚠️ Trung bình (120–240p)' : '🚨 Hỏng vặt nhiều (< 120p)'));
-    if (document.getElementById('dt-kpi-mtbf-sub')) document.getElementById('dt-kpi-mtbf-sub').innerText = `${mtbfStatus} | Ai: ${inherentAvail}%`;
-
-    const mttrScore = mttrVal === 0 ? 100 : Math.max(5, Math.min(100, Math.round((15 / mttrVal) * 100)));
-    renderRoundedSvgDonut('ring-dt-rate', dtRatio, `${dtRatio}%`);
-    renderRoundedSvgDonut('ring-dt-plan', mttrScore, `${mttrVal}p`);
-    renderRoundedSvgDonut('ring-dt-top', topDtPct, `${topDtPct}%`);
-    renderRoundedSvgDonut('ring-dt-avail', inherentAvail, `${Math.round(inherentAvail)}%`);
-
-    const mttrCard = document.getElementById('dt-kpi-plan')?.closest('.kpi-subcard');
-    const mtbfCard = document.getElementById('dt-kpi-avg')?.closest('.kpi-subcard');
-    if (mttrCard) {
-      mttrCard.classList.remove('neon-blink-orange', 'neon-blink-red');
-      if (mttrVal > 30) mttrCard.classList.add('neon-blink-red');
-      else if (mttrVal > 15) mttrCard.classList.add('neon-blink-orange');
-    }
-    if (mtbfCard) {
-      mtbfCard.classList.remove('neon-blink-orange', 'neon-blink-red');
-      if (totalDtEvents > 0 && mtbfVal < 120) mtbfCard.classList.add('neon-blink-red');
-      else if (totalDtEvents > 0 && mtbfVal < 240) mtbfCard.classList.add('neon-blink-orange');
-    }
-  }
-
-  const dtTbody = document.getElementById('table-dt-analysis');
-  if (dtTbody) {
-    dtTbody.innerHTML = '';
-    let cumDt = 0;
-    sortedDt.forEach((item, idx) => {
-      const share = totalUnplannedMin > 0 ? +((item.mins / totalUnplannedMin) * 100).toFixed(1) : 0;
-      cumDt = +(cumDt + share).toFixed(1);
-      const itemMttr = item.count > 0 ? +(item.mins / item.count).toFixed(1) : 0;
-      const found = codeDTData.find(x => x.Code === item.code);
-      const errName = found ? found.Name : 'Chưa khai báo tên lỗi';
-
-      let alertBadge = '';
-      if (item.count >= 3) alertBadge += ` <span class="badge-fail" style="margin-left:4px;">🔥 Lặp lại cao</span>`;
-      else if (itemMttr > 30) alertBadge += ` <span class="badge-fail" style="margin-left:4px;">⏱️ MTTR cao</span>`;
-
-      const row = dtTbody.insertRow();
-      row.insertCell().innerHTML = `<strong>#${idx + 1}</strong>`;
-      row.insertCell().innerHTML = `<span class="${(cumDt <= 85 || idx === 0) ? 'badge-fail' : 'badge-pass'}">${item.code}</span>`;
-      row.insertCell().innerHTML = `<strong>${errName}</strong>`;
-      row.insertCell().innerHTML = `${item.count} lần${alertBadge}`;
-      row.insertCell().innerHTML = `<span style="color:#f43f5e; font-weight:800">${item.mins.toLocaleString()}p</span>`;
-      row.insertCell().innerHTML = `<span style="font-weight:800; color:${itemMttr > 30 ? '#f43f5e' : (itemMttr > 15 ? '#f97316' : '#10b981')}">${itemMttr}p</span>`;
-      row.insertCell().innerHTML = `<strong>${share}%</strong>`;
-      row.insertCell().innerHTML = `<span style="color:#027c8e; font-weight:700">${Math.min(100, cumDt)}%</span>`;
-      row.insertCell().innerText = Array.from(item.procs).join(', ');
-      const btn = document.createElement('button');
-      btn.type = 'button'; btn.className = 'action-chip-btn'; btn.innerText = '🔧 Xử lý ➔';
-      btn.onclick = () => navigateToAction('feedback', Array.from(item.procs).at(0) || '', `Xử lý mã dừng máy ${item.code} (${errName}) - Tổng ${item.mins}p, MTTR: ${itemMttr}p/lần`);
-      row.insertCell().appendChild(btn);
-    });
-  }
-
-  const dtCanvas = document.getElementById('dtParetoChart');
-  if (dtCanvas && typeof Chart !== 'undefined') {
-    if (dtParetoChartInst) dtParetoChartInst.destroy();
-    let runSumDt = 0;
-    dtParetoChartInst = new Chart(dtCanvas, {
-      data: {
-        labels: sortedDt.map(x => x.code),
-        datasets: Array.of(
-          { type: 'bar', label: 'Thời gian dừng (phút)', data: sortedDt.map(x => x.mins), backgroundColor: '#164878', borderRadius: 8, maxBarThickness: 38, yAxisID: 'y' },
-          { type: 'line', label: 'Tích lũy Pareto (%)', data: sortedDt.map(x => { runSumDt += x.mins; return totalUnplannedMin > 0 ? +((runSumDt / totalUnplannedMin) * 100).toFixed(1) : 0; }), borderColor: '#c084fc', borderWidth: 3, tension: 0.25, pointRadius: 5, yAxisID: 'y1' }
-        )
-      },
-      options: {
-        responsive: true, maintainAspectRatio: false,
-        plugins: { legend: { position: 'bottom', labels: { color: textColor, font: { weight: '700' } } } },
-        scales: {
-          x: { ticks: { color: textColor, font: { weight: '700' } }, grid: { display: false } },
-          y: { beginAtZero: true, position: 'left', ticks: { color: textColor }, grid: { display: false } },
-          y1: { beginAtZero: true, max: 114, position: 'right', ticks: { color: '#c084fc', callback: v => v + '%' }, grid: { display: false } }
-        }
-      }
-    });
-  }
-
-  const sortedProcDt = Array.from(procDtMap.entries())
-    .map(([proc, mins]) => ({ proc, mins }))
-    .sort((a, b) => b.mins - a.mins);
-  dtProcBarChartInst = drawHorizontalTopProcChart('dtProcBarChart', dtProcBarChartInst, sortedProcDt.map(x => x.proc), sortedProcDt.map(x => x.mins), 'p', '#00ff88', textColor);
-}
-// ==================== [KẾT THÚC KHUNG JS 10A-2] ====================
-
-// ==================== [BẮT ĐẦU KHUNG JS 10B-1: POPUP KHẮC PHỤC LỖI NG] ====================
-function openNgSolutionModal(ngCode, stats = {}) {
-  const modal = document.getElementById('actionPlanModal');
-  if (!modal) return;
-
-  const found = codeNGData.find(x => String(x.Code).trim().toLowerCase() === String(ngCode).trim().toLowerCase());
-  const errName = found ? found.Name : 'Chưa khai báo tên lỗi trong Admin';
-  const errCause = (found && found.Cause) ? found.Cause : 'Chưa cập nhật nguyên nhân trong danh mục Admin.';
-  const errAction = (found && found.Action) ? found.Action : 'Chưa cập nhật hướng khắc phục chuẩn. Vui lòng bổ sung trong Tab Admin -> Mục 2.';
-  const procStr = stats.procs ? Array.from(stats.procs).join(', ') : 'Tất cả công đoạn';
-  const firstProc = stats.procs ? (Array.from(stats.procs).at(0) || '') : '';
-
-  document.getElementById('apModalTitle').innerText = `🔍 Phân Tích & Hướng Khắc Phục Lỗi: ${ngCode} - ${errName}`;
-  document.getElementById('apModalSub').innerText = `Tra cứu tự động từ Cơ sở dữ liệu kinh nghiệm xử lý lỗi (Admin -> Code NG)`;
-
-  document.getElementById('apModalBody').innerHTML = `
-    <div class="ap-summary-grid">
-      <div class="ap-stat-card">
-        <div class="ap-stat-label">Mã Lỗi & Tên Lỗi</div>
-        <div class="ap-stat-val" style="color:#f43f5e; font-size:17px;">${ngCode} — ${errName}</div>
-      </div>
-      <div class="ap-stat-card">
-        <div class="ap-stat-label">Tổng SL Hư / Tỷ Trọng</div>
-        <div class="ap-stat-val" style="color:#f97316">${(stats.qty || 0).toLocaleString()} pcs <span style="font-size:13px; color:var(--text-sub);">(${stats.share || 0}%)</span></div>
-      </div>
-      <div class="ap-stat-card">
-        <div class="ap-stat-label">Số Ca Bị Lỗi</div>
-        <div class="ap-stat-val" style="color:#027c8e">${stats.count || 0} ca</div>
-      </div>
-      <div class="ap-stat-card">
-        <div class="ap-stat-label">Công Đoạn Phát Sinh</div>
-        <div class="ap-stat-val" style="font-size:14px; color:var(--text-main);">${procStr}</div>
-      </div>
-    </div>
-    <div class="ap-section-title">📌 HƯỚNG DẪN XỬ LÝ CHUẨN TỪ DỮ LIỆU QUÁ KHỨ</div>
-    <div class="table-responsive">
-      <table class="modern-table">
-        <thead><tr><th style="width:35%;">🔎 Nguyên Nhân Gốc Rễ</th><th style="width:45%;">🛠️ Hành Động Khắc Phục Chuẩn</th><th style="width:20%;">⚙️ Cập Nhật</th></tr></thead>
-        <tbody><tr>
-          <td style="font-weight:700; color:#f97316; line-height:1.5;">${errCause}</td>
-          <td style="font-weight:700; color:#10b981; line-height:1.5;">${errAction}</td>
-          <td><button type="button" id="btnEditNgKnowledge" class="pill-reset-btn">✏️ Sửa / Bổ sung</button></td>
-        </tr></tbody>
-      </table>
-    </div>`;
-
-  document.getElementById('btnEditNgKnowledge')?.addEventListener('click', () => {
-    modal.style.display = 'none';
-    navigateToAction('admin', '');
-    setTimeout(() => {
-      if (document.getElementById('admNgCode')) { document.getElementById('admNgCode').value = ngCode; document.getElementById('admNgCode').focus(); }
-      if (document.getElementById('admNgName') && found) document.getElementById('admNgName').value = found.Name || '';
-      if (document.getElementById('admNgCause') && found) document.getElementById('admNgCause').value = found.Cause || '';
-      if (document.getElementById('admNgAction') && found) document.getElementById('admNgAction').value = found.Action || '';
-    }, 200);
-  });
-
-  const fbDraft = `[Xử lý lỗi NG: ${ngCode} - ${errName}]\n- Công đoạn: ${procStr} (Tổng hư: ${stats.qty || 0} pcs)\n- Nguyên nhân: ${errCause}\n- Khắc phục: ${errAction}`;
-  document.getElementById('btnCloseApModal').onclick = () => { modal.style.display = 'none'; };
-  modal.onclick = e => { if (e.target === modal) modal.style.display = 'none'; };
-  document.getElementById('btnApSendFeedback').onclick = () => { modal.style.display = 'none'; navigateToAction('feedback', firstProc, fbDraft); };
-  document.getElementById('btnApViewRecords').onclick = () => {
-    modal.style.display = 'none';
-    if (document.getElementById('searchRecordText')) document.getElementById('searchRecordText').value = ngCode;
-    navigateToAction('records', firstProc);
-  };
-  modal.style.display = 'flex';
-}
-// ==================== [KẾT THÚC KHUNG JS 10B-1] ====================
-// ==================== [BẮT ĐẦU KHUNG JS 10B-2A: TÍNH CPK QUY ĐỔI & KPI HÀNG HƯ] ====================
-function calcYieldBasedCpk(goodQty, totalQty) {
-  if (!totalQty || totalQty <= 0) return { cpk: 2.00, sigma: 6.00, dpmo: 0 };
-  const defectRate = Math.max(0, (totalQty - goodQty) / totalQty);
-  const dpmo = Math.round(defectRate * 1000000);
-  if (defectRate <= 0.0000034) return { cpk: 2.00, sigma: 6.00, dpmo: 0 };
-  if (defectRate >= 0.5) return { cpk: 0.00, sigma: 0.00, dpmo };
-
-  const p = defectRate;
-  const t = Math.sqrt(-2.0 * Math.log(p));
-  const z = t - ((2.515517 + 0.802853 * t + 0.010328 * t * t) / (1.0 + 1.432788 * t + 0.189269 * t * t + 0.001308 * t * t * t));
-  const cpk = Math.max(0, +(z / 3.0).toFixed(2));
-  const sigma = Math.max(0, +z.toFixed(2));
-  return { cpk, sigma, dpmo };
-}
-
-function renderDeepNgTab(data, textColor, gridColor) {
-  const ngMap = new Map();
-  const procNgStats = new Map();
-  let totalNgQty = 0, totalAllProd = 0;
-
-  data.forEach(r => {
-    const rowTot = Number(r.TotalQty || 0);
-    const rowNg = Math.max(0, rowTot - Number(r.GoodQty || 0));
-    totalNgQty += rowNg; totalAllProd += rowTot;
-
-    if (!procNgStats.has(r.Process)) procNgStats.set(r.Process, { ng: 0, tot: 0 });
-    const ps = procNgStats.get(r.Process); ps.ng += rowNg; ps.tot += rowTot;
-
-    let accountedNg = 0;
-    parseNgString(r.NgDetails).forEach(item => {
-      if (!item.code && item.qty <= 0) return;
-      const code = (item.code || 'KHÁC').trim(); accountedNg += item.qty;
-      if (!ngMap.has(code)) ngMap.set(code, { code, qty: 0, count: 0, procs: new Set() });
-      const e = ngMap.get(code); e.qty += item.qty; e.count += 1; e.procs.add(r.Process);
-    });
-    if (rowNg > accountedNg) {
-      if (!ngMap.has('CHƯA_PHÂN_LOẠI')) ngMap.set('CHƯA_PHÂN_LOẠI', { code: 'CHƯA_PHÂN_LOẠI', qty: 0, count: 0, procs: new Set() });
-      const e = ngMap.get('CHƯA_PHÂN_LOẠI'); e.qty += (rowNg - accountedNg); e.count += 1; e.procs.add(r.Process);
-    }
-  });
-
-  const sortedNg = Array.from(ngMap.values()).sort((a, b) => b.qty - a.qty);
-  const ngOverallRate = totalAllProd > 0 ? +((totalNgQty / totalAllProd) * 100).toFixed(2) : 0;
-  const totalGoodProd = Math.max(0, totalAllProd - totalNgQty);
-  const spcStats = calcYieldBasedCpk(totalGoodProd, totalAllProd);
-
-  const topNg = sortedNg.at(0);
-  const topNgPct = (topNg && totalNgQty > 0) ? +((topNg.qty / totalNgQty) * 100).toFixed(1) : 0;
-  const topNgInfo = topNg ? codeNGData.find(x => x.Code === topNg.code) : null;
-
-  if (document.getElementById('ng-kpi-total')) {
-    document.getElementById('ng-kpi-total').innerText = totalNgQty.toLocaleString();
-    document.getElementById('ng-kpi-total-all').innerText = `Tỉ lệ NG: ${ngOverallRate}% (${totalAllProd.toLocaleString()} SP)`;
-
-    document.getElementById('ng-kpi-rate').innerText = spcStats.cpk.toFixed(2);
-    const cpkStatus = totalAllProd === 0 ? 'Chưa có dữ liệu' : (spcStats.cpk >= 1.33 ? '✅ Đạt chuẩn SPC (Cpk ≥ 1.33)' : (spcStats.cpk >= 1.0 ? '⚠️ Cảnh báo (1.00 ≤ Cpk < 1.33)' : '🚨 Mất kiểm soát (Cpk < 1.00)'));
-    if (document.getElementById('ng-kpi-cpk-sub')) document.getElementById('ng-kpi-cpk-sub').innerText = cpkStatus;
-
-    document.getElementById('ng-kpi-top-code').innerText = topNg ? `${topNg.code} (${topNg.qty} pcs)` : '-';
-    document.getElementById('ng-kpi-top-name').innerText = topNgInfo ? topNgInfo.Name : (topNg ? 'Chưa đặt tên trong Admin' : 'Không có hàng hư');
-
-    document.getElementById('ng-kpi-types').innerText = `${spcStats.sigma.toFixed(2)} σ`;
-    if (document.getElementById('ng-kpi-dpmo-sub')) document.getElementById('ng-kpi-dpmo-sub').innerText = `${spcStats.dpmo.toLocaleString()} DPMO (${sortedNg.length} mã lỗi)`;
-
-    const cpkGaugePct = Math.min(100, Math.round((spcStats.cpk / 1.67) * 100));
-    const sigmaGaugePct = Math.min(100, Math.round((spcStats.sigma / 6) * 100));
-    renderRoundedSvgDonut('ring-ng-tab-rate', ngOverallRate, `${ngOverallRate}%`);
-    renderRoundedSvgDonut('ring-ng-tab-qual', cpkGaugePct, spcStats.cpk.toFixed(2));
-    renderRoundedSvgDonut('ring-ng-tab-top', topNgPct, `${topNgPct}%`);
-    renderRoundedSvgDonut('ring-ng-tab-types', sigmaGaugePct, `${spcStats.sigma.toFixed(1)}σ`);
-
-    const cpkCard = document.getElementById('ng-kpi-rate')?.closest('.kpi-subcard');
-    if (cpkCard) {
-      cpkCard.classList.remove('neon-blink-orange', 'neon-blink-red');
-      if (totalAllProd > 0 && spcStats.cpk < 1.0) cpkCard.classList.add('neon-blink-red');
-      else if (totalAllProd > 0 && spcStats.cpk < 1.33) cpkCard.classList.add('neon-blink-orange');
-    }
-  }
-// ==================== [KẾT THÚC KHUNG JS 10B-2A] ====================
-// ==================== [BẮT ĐẦU KHUNG JS 10B-2B: BẢNG CPK, PARETO HÀNG HƯ & EXCEL] ====================
-  const ngTbody = document.getElementById('table-ng-analysis');
-  if (ngTbody) {
-    ngTbody.innerHTML = '';
-    let cumNg = 0;
-    sortedNg.forEach((item, idx) => {
-      const share = totalNgQty > 0 ? +((item.qty / totalNgQty) * 100).toFixed(1) : 0;
-      cumNg = +(cumNg + share).toFixed(1);
-      const itemCpk = calcYieldBasedCpk(Math.max(0, totalAllProd - item.qty), totalAllProd).cpk;
-      const found = codeNGData.find(x => x.Code === item.code);
-      const errName = found ? found.Name : 'Chưa khai báo tên lỗi NG';
-      const qcBadge = itemCpk < 1.0 ? ` <span class="badge-fail" style="margin-left:4px;">🚨 Cpk &lt; 1.0</span>` : (share >= 30 ? ` <span class="badge-fail" style="margin-left:4px;">⚠️ Chiếm &gt;30%</span>` : '');
-      const hasKnowledge = found && (found.Cause || found.Action);
-
-      const row = ngTbody.insertRow();
-      row.insertCell().innerHTML = `<strong>#${idx + 1}</strong>`;
-      const codeCell = row.insertCell();
-      codeCell.innerHTML = `<span class="${(cumNg <= 85 || idx === 0) ? 'badge-fail' : 'badge-pass'} clickable-link">${item.code}</span>`;
-      codeCell.onclick = () => openNgSolutionModal(item.code, { ...item, share });
-
-      row.insertCell().innerHTML = `<strong>${errName}</strong>`;
-      row.insertCell().innerHTML = `${item.count} ca${qcBadge}`;
-      row.insertCell().innerHTML = `<span style="color:#f43f5e; font-weight:800">${item.qty.toLocaleString()} pcs</span>`;
-      row.insertCell().innerHTML = `<span style="font-weight:800; color:${itemCpk < 1.0 ? '#f43f5e' : (itemCpk < 1.33 ? '#f97316' : '#10b981')}">${itemCpk.toFixed(2)}</span>`;
-      row.insertCell().innerHTML = `<strong>${share}%</strong>`;
-      row.insertCell().innerHTML = `<span style="color:#6c63ff; font-weight:700">${Math.min(100, cumNg)}%</span>`;
-      row.insertCell().innerText = Array.from(item.procs).join(', ');
-
-      const btn = document.createElement('button');
-      btn.type = 'button'; btn.className = 'action-chip-btn';
-      btn.innerText = hasKnowledge ? '💡 Khắc phục' : '➕ Thêm xử lý';
-      btn.onclick = () => openNgSolutionModal(item.code, { ...item, share });
-      row.insertCell().appendChild(btn);
-    });
-  }
-
-  const ngCanvas = document.getElementById('ngParetoChart');
-  if (ngCanvas && typeof Chart !== 'undefined') {
-    if (ngParetoChartInst) ngParetoChartInst.destroy();
-    let runSumNg = 0;
-    ngParetoChartInst = new Chart(ngCanvas, {
-      data: {
-        labels: sortedNg.map(x => x.code),
-        datasets: Array.of(
-          { type: 'bar', label: 'Số lượng hàng hư (pcs)', data: sortedNg.map(x => x.qty), backgroundColor: '#228be6', borderRadius: 8, maxBarThickness: 38, yAxisID: 'y' },
-          { type: 'line', label: 'Tích lũy Pareto (%)', data: sortedNg.map(x => { runSumNg += x.qty; return totalNgQty > 0 ? +((runSumNg / totalNgQty) * 100).toFixed(1) : 0; }), borderColor: '#c084fc', borderWidth: 3, tension: 0.25, pointRadius: 5, yAxisID: 'y1' }
-        )
-      },
-      options: {
-        responsive: true, maintainAspectRatio: false,
-        plugins: { legend: { position: 'bottom', labels: { color: textColor, font: { weight: '700' } } } },
-        scales: {
-          x: { ticks: { color: textColor, font: { weight: '700' } }, grid: { display: false } },
-          y: { beginAtZero: true, position: 'left', ticks: { color: textColor }, grid: { display: false } },
-          y1: { beginAtZero: true, max: 114, position: 'right', ticks: { color: '#c084fc', callback: v => v + '%' }, grid: { display: false } }
-        }
-      }
-    });
-  }
-
-  const procNgRates = Array.from(procNgStats.entries())
-    .map(([p, s]) => ({ p, rate: s.tot > 0 ? +((s.ng / s.tot) * 100).toFixed(2) : 0 }))
-    .filter(x => x.rate > 0)
-    .sort((a, b) => b.rate - a.rate);
-  ngProcBarChartInst = drawHorizontalTopProcChart('ngProcBarChart', ngProcBarChartInst, procNgRates.map(x => x.p), procNgRates.map(x => x.rate), '%', '#00ff88', textColor);
-}
-
-function analyzeDeepDowntimeAndNg(data) {
-  const isDark = document.body.classList.contains('dark-mode');
-  const textColor = isDark ? '#f1f5f9' : '#334155';
-  const gridColor = isDark ? 'rgba(255,255,255,0.1)' : 'rgba(15,23,42,0.08)';
-  renderDeepDowntimeTab(data, textColor, gridColor);
-  renderDeepNgTab(data, textColor, gridColor);
-}
-
-document.addEventListener('click', e => {
-  if (e.target && e.target.id === 'btnExportDtAnalysis') {
-    if (typeof XLSX === 'undefined') return alert("Chưa nạp thư viện SheetJS!");
-    const wb = XLSX.utils.table_to_book(document.getElementById('table-dt-analysis').parentElement, { sheet: "PhanTichDowntime" });
-    XLSX.writeFile(wb, "Bao_Cao_Downtime_MTTR_MTBF.xlsx");
-  }
-  if (e.target && e.target.id === 'btnExportNgAnalysis') {
-    if (typeof XLSX === 'undefined') return alert("Chưa nạp thư viện SheetJS!");
-    const wb = XLSX.utils.table_to_book(document.getElementById('table-ng-analysis').parentElement, { sheet: "PhanTichHangHuCpk" });
-    XLSX.writeFile(wb, "Bao_Cao_Hang_Hu_Cpk.xlsx");
-  }
-});
-// ==================== [KẾT THÚC KHUNG JS 10B-2B] ====================
-
-// ==================== [BẮT ĐẦU KHUNG JS 11A: BIỂU ĐỒ CÔNG ĐOẠN & BỘ LỌC RIÊNG] ====================
+// ==================== [BẮT ĐẦU KHUNG JS 9C: BIỂU ĐỒ CÔNG ĐOẠN & VÒNG TRÒN SVG DONUT] ====================
 let procOeeChartInst = null;
 let procUphChartInst = null;
 let selectedProcsOee = new Set();
@@ -1960,19 +1577,15 @@ function renderMultiProcCheckboxes(boxId, btnId, selectedSet, onChangeCallback) 
   const box = document.getElementById(boxId);
   const btn = document.getElementById(btnId);
   if (!box || !btn) return;
-  const allProcs = adminData.map(x => x.Process);
+  const allProcs = Array.from(new Set(adminData.map(x => x.Process).filter(Boolean)));
   box.innerHTML = '';
 
   const allLabel = document.createElement('label');
-  allLabel.style.cssText = 'display:inline-flex; align-items:center; gap:5px; padding:5px 10px; border-radius:8px; background:rgba(0,121,140,0.12); font-size:12px; font-weight:800; cursor:pointer;';
+  allLabel.style.cssText = 'display:inline-flex; align-items:center; gap:5px; padding:5px 10px; border-radius:8px; background:rgba(27,94,58,0.12); font-size:12px; font-weight:800; cursor:pointer;';
   const allChk = document.createElement('input');
   allChk.type = 'checkbox';
   allChk.checked = selectedSet.size === 0;
-  allChk.onchange = () => {
-    selectedSet.clear();
-    renderMultiProcCheckboxes(boxId, btnId, selectedSet, onChangeCallback);
-    onChangeCallback();
-  };
+  allChk.onchange = () => { selectedSet.clear(); renderMultiProcCheckboxes(boxId, btnId, selectedSet, onChangeCallback); onChangeCallback(); };
   allLabel.appendChild(allChk);
   allLabel.appendChild(document.createTextNode('Tất cả công đoạn'));
   box.appendChild(allLabel);
@@ -1985,8 +1598,7 @@ function renderMultiProcCheckboxes(boxId, btnId, selectedSet, onChangeCallback) 
     chk.checked = selectedSet.size === 0 || selectedSet.has(pName);
     chk.onchange = () => {
       if (selectedSet.size === 0) allProcs.forEach(x => selectedSet.add(x));
-      if (chk.checked) selectedSet.add(pName);
-      else selectedSet.delete(pName);
+      if (chk.checked) selectedSet.add(pName); else selectedSet.delete(pName);
       if (selectedSet.size === allProcs.length || selectedSet.size === 0) selectedSet.clear();
       renderMultiProcCheckboxes(boxId, btnId, selectedSet, onChangeCallback);
       onChangeCallback();
@@ -2016,7 +1628,8 @@ function drawSingleProcChart(canvasId, instRef, isOeeMode, filteredRows, selecte
   const canvas = document.getElementById(canvasId);
   if (!canvas || typeof Chart === 'undefined') return instRef;
   const isDark = document.body.classList.contains('dark-mode');
-  const textColor = isDark ? '#f1f5f9' : '#334155';
+  const textColor = isDark ? '#f8fafc' : '#0f172a';
+  const ARCH_PALETTE = Array.of('#a3e685', '#76d794', '#63cfc9', '#9cd6ea', '#6faae0');
 
   const procMap = new Map();
   adminData.forEach(a => {
@@ -2041,38 +1654,18 @@ function drawSingleProcChart(canvasId, instRef, isOeeMode, filteredRows, selecte
     targetArr.push(g.count > 0 ? +(g.targetSum / g.count).toFixed(1) : (isOeeMode ? g.defaultTarget : 0));
   });
 
-  const statusColors = actualArr.map((v, i) => v === 0 ? 'rgba(148,163,184,0.45)' : getNeonStatusColor(v, targetArr.at(i)));
-  const valueLabelPlugin = {
-    id: canvasId + '_labels',
-    afterDatasetsDraw(chart) {
-      const ctx = chart.ctx;
-      ctx.save();
-      ctx.textAlign = 'center';
-      ctx.font = 'bold 11px sans-serif';
-      ctx.fillStyle = textColor;
-      const meta = chart.getDatasetMeta(0);
-      if (!meta.hidden) {
-        meta.data.forEach((pt, idx) => {
-          const val = chart.data.datasets.at(0).data.at(idx);
-          if (val > 0) ctx.fillText(val + (isOeeMode ? '%' : ''), pt.x, pt.y - 12);
-        });
-      }
-      ctx.restore();
-    }
-  };
-
+  const barColors = actualArr.map((_, i) => ARCH_PALETTE.at(i % ARCH_PALETTE.length));
   const actualDataset = isOeeMode
-    ? { type: 'bar', label: 'OEE Trung Bình (%)', data: actualArr, backgroundColor: statusColors, borderRadius: 8, maxBarThickness: 44 }
-    : { type: 'line', label: 'UPH Thực Tế TB', data: actualArr, borderColor: '#10b981', backgroundColor: 'rgba(16, 185, 129, 0.14)', fill: true, tension: 0.35, borderWidth: 3.5, pointRadius: 6, pointHoverRadius: 9, pointBackgroundColor: statusColors, pointBorderColor: '#ffffff', pointBorderWidth: 2 };
+    ? { type: 'bar', label: 'OEE Trung Bình (%)', data: actualArr, backgroundColor: barColors, borderRadius: { topLeft: 20, topRight: 20 }, maxBarThickness: 44 }
+    : { type: 'line', label: 'UPH Thực Tế TB', data: actualArr, borderColor: '#10b981', backgroundColor: 'rgba(16, 185, 129, 0.16)', fill: true, tension: 0.35, borderWidth: 3, pointRadius: 5, pointBackgroundColor: '#34d399', pointBorderColor: '#ffffff', pointBorderWidth: 2 };
 
   if (instRef) instRef.destroy();
   return new Chart(canvas, {
-    plugins: Array.of(valueLabelPlugin),
     data: {
       labels,
       datasets: Array.of(
         actualDataset,
-        { type: 'line', label: isOeeMode ? 'Target OEE (%)' : 'Target UPH (C/T)', data: targetArr, borderColor: '#64748b', borderDash: Array.of(6, 6), borderWidth: 2, pointRadius: isOeeMode ? 4 : 0, fill: false }
+        { type: 'line', label: isOeeMode ? 'Target OEE (%)' : 'Target UPH (C/T)', data: targetArr, borderColor: '#475569', borderDash: new Array(6, 6), borderWidth: 2, pointRadius: isOeeMode ? 4 : 0, fill: false }
       )
     },
     options: {
@@ -2081,8 +1674,8 @@ function drawSingleProcChart(canvasId, instRef, isOeeMode, filteredRows, selecte
       layout: { padding: { top: 24 } },
       plugins: { legend: { position: 'bottom', labels: { color: textColor, usePointStyle: true, font: { weight: '700' } } } },
       scales: {
-        x: { ticks: { color: textColor, font: { size: 11, weight: '700' } }, grid: { display: false } },
-        y: { beginAtZero: true, ticks: { color: textColor }, grid: { display: false } }
+        x: { ticks: { color: textColor, font: { size: 11.5, weight: '700' } }, grid: { display: false } },
+        y: { beginAtZero: true, ticks: { color: textColor, font: { weight: '600' } }, grid: { display: false } }
       }
     }
   });
@@ -2099,8 +1692,7 @@ function updateProcUphChartOnly() {
   const rows = getFilteredDataForProcChart('procUphYear', 'procUphMonth', 'procUphDate', selectedProcsUph);
   procUphChartInst = drawSingleProcChart('procUphChart', procUphChartInst, false, rows, selectedProcsUph);
 }
-// ==================== [KẾT THÚC KHUNG JS 11A] ====================
-// ==================== [BẮT ĐẦU KHUNG JS 11B-1: DONUT BO TRÒN 2 ĐẦU & NHẤP NHÁY KPI] ====================
+
 function renderRoundedSvgDonut(elId, pctVal, labelText) {
   const el = document.getElementById(elId);
   if (!el) return;
@@ -2121,35 +1713,13 @@ function renderRoundedSvgDonut(elId, pctVal, labelText) {
     `;
   } else {
     const prog = svg.querySelector('circle.donut-prog');
-    if (prog) {
-      prog.setAttribute('stroke-dasharray', circumference);
-      prog.setAttribute('stroke-dashoffset', dashOffset);
-    }
+    if (prog) { prog.setAttribute('stroke-dasharray', circumference); prog.setAttribute('stroke-dashoffset', dashOffset); }
     const span = el.querySelector('.ring-text');
     if (span && span.innerText !== displayTxt) span.innerText = displayTxt;
   }
 }
 
 function syncKpiDonutsAndNeonAlerts() {
-  document.querySelectorAll('.kpi-subcard .kpi-info').forEach(info => {
-    if (info.querySelector('.kpi-left-col')) return;
-    const title = info.querySelector('.kpi-title');
-    const leftCol = document.createElement('div');
-    leftCol.className = 'kpi-left-col';
-    Array.from(info.children).forEach(child => {
-      if (child !== title) leftCol.appendChild(child);
-    });
-    info.appendChild(leftCol);
-  });
-
-  const setAlert = (elId, lvl) => {
-    const card = document.getElementById(elId)?.closest('.kpi-subcard');
-    if (!card) return;
-    card.classList.remove('neon-blink-orange', 'neon-blink-red');
-    if (lvl === 'orange') card.classList.add('neon-blink-orange');
-    if (lvl === 'red') card.classList.add('neon-blink-red');
-  };
-
   const ngCount = parseFloat((document.getElementById('kpi-ng')?.innerText || '').replace(/,/g, '')) || 0;
   const goodCount = parseFloat((document.getElementById('kpi-good')?.innerText || '').replace(/,/g, '')) || 0;
   const totalQty = goodCount + ngCount;
@@ -2168,1315 +1738,1828 @@ function syncKpiDonutsAndNeonAlerts() {
   renderRoundedSvgDonut('ring-good', okRate, `${Math.round(okRate)}%`);
   renderRoundedSvgDonut('ring-ng', ngRate, `${ngRate.toFixed(1)}%`);
   renderRoundedSvgDonut('ring-ng-rate', ngRate, `${ngRate.toFixed(1)}%`);
-
-  const oeeVal = parseFloat(document.getElementById('kpi-oee')?.innerText) || 0;
-  const oeeTarget = parseFloat((document.getElementById('kpi-oee-target')?.innerText || '').replace(/[^\d.]/g, '')) || 85;
-  setAlert('kpi-oee', (oeeVal > 0 && oeeVal < oeeTarget) ? (oeeVal < oeeTarget * 0.9 ? 'red' : 'orange') : 'none');
-
-  const aLoss = parseFloat((document.getElementById('kpi-aloss')?.innerText || '').replace(/[^\d.-]/g, '')) || 0;
-  setAlert('kpi-avail', aLoss > 15 ? 'red' : (aLoss >= 5 ? 'orange' : 'none'));
-
-  const pLoss = parseFloat((document.getElementById('kpi-ploss')?.innerText || '').replace(/[^\d.-]/g, '')) || 0;
-  setAlert('kpi-perf', pLoss > 15 ? 'red' : (pLoss >= 5 ? 'orange' : 'none'));
-
-  const qLoss = parseFloat((document.getElementById('kpi-qloss')?.innerText || '').replace(/[^\d.-]/g, '')) || 0;
-  setAlert('kpi-qual', qLoss > 10 ? 'red' : (qLoss >= 3 ? 'orange' : 'none'));
-
-  const uphVal = parseFloat(document.getElementById('kpi-uph')?.innerText) || 0;
-  const uphTarget = parseFloat((document.getElementById('kpi-uph-target')?.innerText || '').replace(/[^\d.]/g, '')) || 0;
-  setAlert('kpi-uph', (uphVal > 0 && uphTarget > 0 && uphVal < uphTarget) ? (uphVal < uphTarget * 0.9 ? 'red' : 'orange') : 'none');
-
-  const ngLvl = ngRate > 10 ? 'red' : (ngRate >= 3 ? 'orange' : 'none');
-  setAlert('kpi-ng', ngLvl);
-  setAlert('kpi-ng-rate', ngLvl);
 }
-// ==================== [KẾT THÚC KHUNG JS 11B-1] ====================
-// ==================== [BẮT ĐẦU KHUNG JS 11B-2A: PHONG CÁCH PHẲNG CHUẨN GOOGLE] ====================
-(function unifyGlobalChartsLook() {
-  // Bảng màu phẳng chuẩn Google Material
-  const GOOGLE_BLUE_PALETTE = Array.of('#1a73e8', '#4285f4', '#669df6', '#8ab4f8', '#aecbfa', '#d2e3fc');
-  const GOOGLE_GREEN_PALETTE = Array.of('#1e8e3e', '#34a853', '#5bb974', '#81c995', '#a8dab5', '#ceead6');
-  const GOOGLE_TRACK_COLOR = 'rgba(138, 180, 248, 0.12)';
+// ==================== [KẾT THÚC KHUNG JS 9C] ====================
+// ==================== [BẮT ĐẦU KHUNG JS 10A: PHÂN TÍCH DOWNTIME (MTTR, MTBF, Ai) & PARETO] ====================
+let dtParetoChartInst = null;
+let dtProcBarChartInst = null;
+let ngParetoChartInst = null;
+let ngProcBarChartInst = null;
 
-  if (typeof Chart === 'undefined') return;
-  Chart.defaults.font.family = "'Plus Jakarta Sans', 'Roboto', 'Segoe UI', sans-serif";
+function drawHorizontalTopProcChart(canvasId, instRef, labels, values, unitSuffix, barColor, textColor) {
+  const canvas = document.getElementById(canvasId);
+  if (!canvas || typeof Chart === 'undefined') return instRef;
+  if (instRef) instRef.destroy();
 
-  Chart.register({
-    id: 'globalChartPolish',
-    beforeUpdate(chart) {
-      const isDark = document.body.classList.contains('dark-mode');
-      const id = chart.canvas?.id;
-      const textColor = isDark ? '#e8eaed' : '#3c4043';
-      const subTextColor = isDark ? '#9aa0a6' : '#5f6368';
-      const axisColor = isDark ? 'rgba(232, 234, 237, 0.16)' : 'rgba(60, 64, 67, 0.18)';
-      const paretoLineColor = isDark ? '#fbbc04' : '#f29900';
-
-      if (chart.options?.scales) {
-        Object.values(chart.options.scales).forEach(sc => {
-          if (sc.ticks) sc.ticks.color = subTextColor;
-          if (sc.grid) sc.grid.display = false;
-          if (sc.border) {
-            sc.border.display = true;
-            sc.border.color = axisColor;
-            sc.border.width = 1;
-          }
-        });
-      }
-
-      if (chart.options?.plugins?.legend && chart.options.plugins.legend.display !== false) {
-        chart.options.plugins.legend.position = 'bottom';
-        chart.options.plugins.legend.labels = {
-          ...chart.options.plugins.legend.labels,
-          color: textColor,
-          usePointStyle: true,
-          pointStyle: 'rectRounded',
-          padding: 16,
-          font: { weight: '600', size: 12 }
-        };
-      }
-
-      // 1. Biểu đồ cột xếp chồng OEE & Loss (#lossChart): Màu phẳng Google chuẩn sắc nét
-      if (id === 'lossChart' && chart.data.datasets.length >= 4) {
-        chart.data.datasets.at(0).backgroundColor = isDark ? '#34a853' : '#1e8e3e'; // OEE Đạt (Google Green)
-        chart.data.datasets.at(1).backgroundColor = isDark ? '#f28b82' : '#d93025'; // A Loss (Google Red)
-        chart.data.datasets.at(2).backgroundColor = isDark ? '#fdd663' : '#f9ab00'; // P Loss (Google Yellow)
-        chart.data.datasets.at(3).backgroundColor = isDark ? '#8ab4f8' : '#1a73e8'; // Q Loss (Google Blue)
-
-        chart.data.datasets.forEach(ds => {
-          ds.borderColor = 'transparent';
-          ds.borderWidth = 0;
-          ds.borderRadius = 3;
-        });
-      }
-
-      // 2. Biểu đồ cột So sánh OEE Công đoạn (#procOeeChart): Phẳng tối giản chuẩn Google
-      if (id === 'procOeeChart' && chart.data.datasets.length >= 2) {
-        const actualDs = chart.data.datasets.at(0);
-        const targetDs = chart.data.datasets.at(1);
-        actualDs.backgroundColor = actualDs.data.map((val, i) => {
-          const t = Number(targetDs.data.at(i) || 85);
-          if (!val || val <= 0) return isDark ? 'rgba(154, 160, 166, 0.25)' : 'rgba(95, 99, 104, 0.2)';
-          return Number(val) >= t ? (isDark ? '#8ab4f8' : '#1a73e8') : (isDark ? '#f28b82' : '#d93025');
-        });
-        actualDs.borderColor = 'transparent';
-        actualDs.borderWidth = 0;
-        actualDs.borderRadius = 4;
-
-        targetDs.borderColor = isDark ? '#9aa0a6' : '#5f6368';
-        targetDs.borderWidth = 1.5;
-      }
-
-      // 3. Biểu đồ Pareto Downtime & Hàng Hư
-      if (id === 'dtParetoChart' || id === 'ngParetoChart') {
-        if (!chart.options.layout) chart.options.layout = {};
-        chart.options.layout.padding = { top: 28, left: 8, right: 12, bottom: 4 };
-        const barDs = chart.data.datasets.at(0);
-        const lineDs = chart.data.datasets.at(1);
-        if (barDs) {
-          barDs.backgroundColor = barDs.data.map((_, i) => GOOGLE_BLUE_PALETTE.at(i % GOOGLE_BLUE_PALETTE.length));
-          barDs.borderColor = 'transparent';
-          barDs.borderWidth = 0;
-          barDs.borderRadius = 4;
-          barDs.order = 2;
-        }
-        if (lineDs) {
-          lineDs.borderColor = paretoLineColor;
-          lineDs.backgroundColor = paretoLineColor;
-          lineDs.pointBackgroundColor = paretoLineColor;
-          lineDs.pointBorderColor = isDark ? '#15161b' : '#ffffff';
-          lineDs.pointBorderWidth = 2;
-          lineDs.pointRadius = 4.5;
-          lineDs.borderWidth = 2.5;
-          lineDs.order = 1;
-        }
-        if (chart.options.scales?.y1?.ticks) chart.options.scales.y1.ticks.color = paretoLineColor;
-      }
-
-      // 4. Biểu đồ cột ngang Top Công Đoạn
-      if (id === 'dtProcBarChart' || id === 'ngProcBarChart') {
-        const barDs = chart.data.datasets.at(0);
-        if (barDs) {
-          barDs.backgroundColor = barDs.data.map((_, i) => GOOGLE_GREEN_PALETTE.at(i % GOOGLE_GREEN_PALETTE.length));
-          barDs.borderColor = 'transparent';
-          barDs.borderWidth = 0;
-          barDs.borderRadius = 4;
-        }
-      }
-
-      // 5. Biểu đồ đường (UPH, OEE)
-      if (id === 'oeeChart' || id === 'uphChart' || id === 'procUphChart') {
-        const ds0 = chart.data.datasets.at(0);
-        const ds1 = chart.data.datasets.at(1);
-        if (ds0) {
-          ds0.borderColor = isDark ? '#8ab4f8' : '#1a73e8';
-          ds0.backgroundColor = isDark ? 'rgba(138, 180, 248, 0.14)' : 'rgba(26, 115, 232, 0.10)';
-          ds0.fill = true;
-          ds0.tension = 0.35;
-          ds0.borderWidth = 2.5;
-          ds0.pointRadius = 4;
-          ds0.pointBackgroundColor = isDark ? '#8ab4f8' : '#1a73e8';
-          ds0.pointBorderColor = isDark ? '#15161b' : '#ffffff';
-          ds0.pointBorderWidth = 1.5;
-        }
-        if (ds1) {
-          ds1.borderColor = isDark ? '#9aa0a6' : '#5f6368';
-          ds1.backgroundColor = 'transparent';
-          ds1.borderDash = Array.of(5, 5);
-          ds1.fill = false;
-          ds1.borderWidth = 1.8;
-          ds1.pointRadius = 0;
-        }
-      }
-    },
-// ==================== [KẾT THÚC KHUNG JS 11B-2A] ====================
-
-
-// ==================== [BẮT ĐẦU KHUNG JS 11B-2B: BỎ BÓNG ĐỔ 3D & NHÃN PHẲNG GOOGLE] ====================
-    beforeDatasetDraw(chart, args) {
-      const id = chart.canvas?.id;
-      if ((id === 'dtProcBarChart' || id === 'ngProcBarChart') && args.index === 0) {
-        const area = chart.chartArea;
-        const meta = chart.getDatasetMeta(0);
-        if (area && meta && !meta.hidden) {
-          const ctx = chart.ctx;
-          ctx.save();
-          meta.data.forEach(bar => {
-            const h = bar.height || 24;
-            const yTop = bar.y - h / 2;
-            ctx.fillStyle = GOOGLE_TRACK_COLOR;
-            ctx.beginPath();
-            if (ctx.roundRect) ctx.roundRect(area.left, yTop, area.right - area.left, h, 4);
-            else ctx.rect(area.left, yTop, area.right - area.left, h);
-            ctx.fill();
-          });
-          ctx.restore();
-        }
-      }
-    },
+  const hLabelPlugin = {
+    id: canvasId + '_hlabels',
     afterDatasetsDraw(chart) {
-      const id = chart.canvas?.id;
-      if (id !== 'dtParetoChart' && id !== 'ngParetoChart') return;
-      const isDark = document.body.classList.contains('dark-mode');
-      const paretoLineColor = isDark ? '#fbbc04' : '#f29900';
       const ctx = chart.ctx;
-      const area = chart.chartArea;
-      if (!area) return;
-
       ctx.save();
-      const y1Scale = chart.scales.y1;
-      if (y1Scale) {
-        const y80 = y1Scale.getPixelForValue(80);
-        ctx.beginPath();
-        ctx.setLineDash(Array.of(4, 4));
-        ctx.strokeStyle = isDark ? 'rgba(251, 188, 4, 0.45)' : 'rgba(242, 153, 0, 0.45)';
-        ctx.lineWidth = 1.2;
-        ctx.moveTo(area.left, y80);
-        ctx.lineTo(area.right, y80);
-        ctx.stroke();
-        ctx.setLineDash(new Array());
-        ctx.font = '600 10px sans-serif';
-        ctx.fillStyle = paretoLineColor;
-        ctx.textAlign = 'right';
-        ctx.fillText('Mốc 80%', area.right - 4, y80 - 5);
-      }
-
-      const barMeta = chart.getDatasetMeta(0);
-      if (barMeta && !barMeta.hidden) {
-        const suffix = id === 'dtParetoChart' ? 'p' : '';
-        ctx.font = '600 11px sans-serif';
-        ctx.textAlign = 'center';
-        barMeta.data.forEach((bar, idx) => {
-          const val = chart.data.datasets.at(0).data.at(idx);
-          if (val > 0) {
-            const h = bar.base - bar.y;
-            ctx.fillStyle = h >= 24 ? (isDark ? '#15161b' : '#ffffff') : (isDark ? '#8ab4f8' : '#1a73e8');
-            ctx.fillText(val + suffix, bar.x, h >= 24 ? (bar.y + 15) : (bar.y - 8));
-          }
-        });
-      }
-
-      const lineMeta = chart.getDatasetMeta(1);
-      if (lineMeta && !lineMeta.hidden) {
-        ctx.font = '600 11px sans-serif';
-        ctx.textAlign = 'center';
-        ctx.fillStyle = paretoLineColor;
-        lineMeta.data.forEach((pt, idx) => {
-          const pct = chart.data.datasets.at(1).data.at(idx);
-          if (pct !== null && pct !== undefined) ctx.fillText(pct + '%', pt.x, pt.y - 11);
+      ctx.font = 'bold 11.5px sans-serif';
+      ctx.fillStyle = textColor;
+      ctx.textBaseline = 'middle';
+      const meta = chart.getDatasetMeta(0);
+      if (meta && !meta.hidden) {
+        meta.data.forEach((bar, idx) => {
+          const v = chart.data.datasets.at(0).data.at(idx);
+          if (v > 0) ctx.fillText(v + unitSuffix, bar.x + 8, bar.y);
         });
       }
       ctx.restore();
     }
+  };
+
+  return new Chart(canvas, {
+    type: 'bar',
+    plugins: Array.of(hLabelPlugin),
+    data: {
+      labels,
+      datasets: Array.of({ label: unitSuffix === 'p' ? 'Phút dừng máy' : 'Tỉ lệ hàng hư (%)', data: values, backgroundColor: barColor, borderRadius: 999, barThickness: 12 })
+    },
+    options: {
+      indexAxis: 'y',
+      responsive: true,
+      maintainAspectRatio: false,
+      layout: { padding: { right: 48 } },
+      plugins: { legend: { display: false } },
+      scales: {
+        x: { beginAtZero: true, ticks: { color: textColor, font: { weight: '600' } }, grid: { display: false } },
+        y: { ticks: { color: textColor, font: { size: 11.5, weight: '700' } }, grid: { display: false } }
+      }
+    }
   });
-})();
-// ==================== [KẾT THÚC KHUNG JS 11B-2B] ====================
+}
 
-// ==================== [BẮT ĐẦU KHUNG JS BỔ SUNG: KHUNG CẢNH BÁO RIÊNG CHO TỪNG MÃ LỖI] ====================
-(function initSpecificErrorAlertBanners() {
-  function renderTabAlertBox(tabId, boxId, titleText, alertsHtml) {
-    const tabEl = document.getElementById(tabId);
-    if (!tabEl) return;
+function analyzeDeepDowntimeAndNg(data) {
+  const isDark = document.body.classList.contains('dark-mode');
+  const textColor = isDark ? '#f8fafc' : '#0f172a';
 
-    let box = document.getElementById(boxId);
-    if (!box) {
-      box = document.createElement('div');
-      box.id = boxId;
-      const firstChild = tabEl.firstElementChild;
-      if (firstChild) tabEl.insertBefore(box, firstChild);
-      else tabEl.appendChild(box);
+  const dtMap = new Map();
+  const procDtMap = new Map();
+  let totalUnplannedMin = 0, totalPlanDtMin = 0, totalPlanShiftMin = 0, totalDtEvents = 0, maxSingleDt = 0;
+
+  data.forEach(r => {
+    const rowDown = Number(r.DownTime_Min || 0);
+    totalUnplannedMin += rowDown;
+    totalPlanShiftMin += Number(r.PlanTime_Min || 0);
+    if (rowDown > 0) procDtMap.set(r.Process, (procDtMap.get(r.Process) || 0) + rowDown);
+
+    if (r.PlanDtDetails && r.PlanDtDetails !== '-') {
+      String(r.PlanDtDetails).split(/[,|]/).forEach(part => {
+        const m = part.trim().match(/\((\d+)p\)/);
+        if (m) totalPlanDtMin += Number(m.at(1));
+      });
     }
 
-    if (!alertsHtml) {
-      box.style.display = 'none';
-      box.innerHTML = '';
-      return;
+    const dtItems = parseHistoryString(r.DtHistory, r.DtDetails);
+    if (dtItems.length > 0) {
+      dtItems.forEach(item => {
+        const code = (item.code || 'KHÁC').trim();
+        let mins = (item.start && item.end) ? calcMinutes(item.start, item.end, item.breakMin || 0) : 0;
+        if (mins <= 0) {
+          const m = String(r.DtDetails || '').match(new RegExp(`${code}\\s*\\((\\d+)p\\)`));
+          mins = m ? Number(m.at(1)) : rowDown;
+        }
+        if (mins <= 0 && !item.code) return;
+        totalDtEvents++;
+        if (mins > maxSingleDt) maxSingleDt = mins;
+        if (!dtMap.has(code)) dtMap.set(code, { code, mins: 0, count: 0, procs: new Set() });
+        const e = dtMap.get(code); e.mins += mins; e.count += 1; e.procs.add(r.Process);
+      });
+    } else if (rowDown > 0) {
+      totalDtEvents++;
+      if (rowDown > maxSingleDt) maxSingleDt = rowDown;
+      if (!dtMap.has('CHƯA_MÃ')) dtMap.set('CHƯA_MÃ', { code: 'CHƯA_MÃ', mins: 0, count: 0, procs: new Set() });
+      const e = dtMap.get('CHƯA_MÃ'); e.mins += rowDown; e.count += 1; e.procs.add(r.Process);
     }
+  });
 
-    const isDark = document.body.classList.contains('dark-mode');
-    box.style.cssText = `
-      display: block; margin-bottom: 16px; padding: 14px 18px; border-radius: 18px;
-      background: ${isDark ? 'rgba(244, 63, 94, 0.14)' : 'rgba(244, 63, 94, 0.09)'};
-      border: 1.5px solid rgba(244, 63, 94, 0.55);
-      box-shadow: 0 0 20px rgba(244, 63, 94, 0.18);
-    `;
-    box.innerHTML = `
-      <div style="font-size: 13.5px; font-weight: 900; color: #f43f5e; margin-bottom: 8px; display: flex; align-items: center; gap: 6px;">
-        ${titleText}
-      </div>
-      <div style="display: flex; flex-direction: column; gap: 8px;">${alertsHtml}</div>
-    `;
+  const runTimeMin = Math.max(0, totalPlanShiftMin - totalUnplannedMin);
+  const runHours = (runTimeMin / 60).toFixed(1);
+  const dtRatePct = totalPlanShiftMin > 0 ? +((totalUnplannedMin / totalPlanShiftMin) * 100).toFixed(1) : 0;
+  const aiPct = totalPlanShiftMin > 0 ? Math.max(0, +(100 - dtRatePct).toFixed(1)) : 100;
+  const mttr = totalDtEvents > 0 ? +(totalUnplannedMin / totalDtEvents).toFixed(1) : 0;
+  const mtbf = totalDtEvents > 0 ? +(runTimeMin / totalDtEvents).toFixed(1) : runTimeMin;
+
+  const sortedDt = Array.from(dtMap.values()).sort((a, b) => b.mins - a.mins);
+  const topDt = sortedDt.at(0);
+  const topDtPct = (topDt && totalUnplannedMin > 0) ? +((topDt.mins / totalUnplannedMin) * 100).toFixed(1) : 0;
+  const topDtInfo = topDt ? codeDTData.find(x => x.Code === topDt.code) : null;
+
+  if (document.getElementById('dt-kpi-mttr')) {
+    document.getElementById('dt-kpi-total').innerText = `${totalUnplannedMin.toLocaleString()}p`;
+    document.getElementById('dt-kpi-count').innerText = `${totalDtEvents} lần dừng • Plan: ${totalPlanDtMin.toLocaleString()}p`;
+    if (document.getElementById('dt-kpi-runtime')) document.getElementById('dt-kpi-runtime').innerText = `Chạy máy: ${runTimeMin.toLocaleString()}p (${runHours}h)`;
+    renderRoundedSvgDonut('ring-dt-rate', dtRatePct, `${dtRatePct}%`);
+
+    document.getElementById('dt-kpi-mttr').innerText = `${mttr}p`;
+    document.getElementById('dt-kpi-mttr-sub').innerText = totalDtEvents > 0 ? `TB ${totalDtEvents} lần xử lý sự cố` : 'Không có sự cố dừng máy';
+    if (document.getElementById('dt-kpi-mttr-badge')) document.getElementById('dt-kpi-mttr-badge').innerText = `Chuẩn < 15p • Dài nhất: ${maxSingleDt}p`;
+    renderRoundedSvgDonut('ring-dt-mttr', Math.min(100, (mttr / 30) * 100), `${Math.round(mttr)}p`);
+
+    document.getElementById('dt-kpi-top-code').innerText = topDt ? `${topDt.code} (${topDt.mins}p)` : '-';
+    document.getElementById('dt-kpi-top-name').innerText = topDtInfo ? topDtInfo.Name : (topDt ? 'Chưa đặt tên trong Admin' : 'Không có dừng máy');
+    if (document.getElementById('dt-kpi-top-badge')) document.getElementById('dt-kpi-top-badge').innerText = topDt ? `Chiếm ${topDtPct}% tổng dừng (${topDt.count} lần)` : 'Vận hành ổn định';
+    renderRoundedSvgDonut('ring-dt-top', topDtPct, `${topDtPct}%`);
+
+    document.getElementById('dt-kpi-mtbf').innerText = `${mtbf.toLocaleString()}p`;
+    if (document.getElementById('dt-kpi-ai-badge')) document.getElementById('dt-kpi-ai-badge').innerText = `Sẵn sàng nội tại (Ai): ${aiPct}%`;
+    renderRoundedSvgDonut('ring-dt-avail', aiPct, `${aiPct}%`);
   }
 
-  const origAnalyze = window.analyzeDeepDowntimeAndNg;
-  window.analyzeDeepDowntimeAndNg = function(data) {
-    if (typeof origAnalyze === 'function') origAnalyze(data);
+  const dtTbody = document.getElementById('table-dt-analysis');
+  if (dtTbody) {
+    dtTbody.innerHTML = '';
+    let cumDt = 0;
+    sortedDt.forEach((item, idx) => {
+      const share = totalUnplannedMin > 0 ? +((item.mins / totalUnplannedMin) * 100).toFixed(1) : 0;
+      cumDt = +(cumDt + share).toFixed(1);
+      const found = codeDTData.find(x => x.Code === item.code);
+      const errName = found ? found.Name : 'Chưa khai báo tên lỗi';
+      const row = dtTbody.insertRow();
+      row.insertCell().innerHTML = `<strong>#${idx + 1}</strong>`;
+      row.insertCell().innerHTML = `<span class="${(cumDt <= 85 || idx === 0) ? 'badge-fail' : 'badge-pass'}">${item.code}</span>`;
+      row.insertCell().innerHTML = `<strong>${errName}</strong>`;
+      row.insertCell().innerText = `${item.count} lần`;
+      row.insertCell().innerHTML = `<span style="color:#dc2626; font-weight:800">${item.mins.toLocaleString()} phút</span>`;
+      row.insertCell().innerHTML = `<strong>${share}%</strong>`;
+      row.insertCell().innerHTML = `<span style="color:#1b5e3a; font-weight:700">${Math.min(100, cumDt)}%</span>`;
+      row.insertCell().innerText = Array.from(item.procs).join(', ');
+      const btn = document.createElement('button');
+      btn.type = 'button'; btn.className = 'action-chip-btn'; btn.innerText = '🔧 Lập phiếu ➔';
+      btn.onclick = () => navigateToAction('feedback', Array.from(item.procs).at(0) || '', `Xử lý mã dừng máy ${item.code} (${errName}) - Tổng ${item.mins} phút`);
+      row.insertCell().appendChild(btn);
+    });
+  }
 
-    // 1. Quét các mã Downtime đang ở mức cảnh báo (MTTR > 30p hoặc Lặp lại >= 3 lần)
-    const dtTbody = document.getElementById('table-dt-analysis');
-    if (dtTbody) {
-      const dtAlerts = new Array();
-      Array.from(dtTbody.rows).forEach(row => {
-        const code = row.cells.item(1)?.innerText.trim() || '';
-        const name = row.cells.item(2)?.innerText.trim() || '';
-        const countTxt = row.cells.item(3)?.innerText.trim() || '';
-        const totalTxt = row.cells.item(4)?.innerText.trim() || '';
-        const mttrTxt = row.cells.item(5)?.innerText.trim() || '0';
-        const procsTxt = row.cells.item(8)?.innerText.trim() || '';
-
-        const countNum = parseInt(countTxt) || 0;
-        const mttrNum = parseFloat(mttrTxt) || 0;
-        const reasons = new Array();
-        if (mttrNum > 30) reasons.push(`MTTR cao (${mttrNum}p/lần > 30p)`);
-        if (countNum >= 3) reasons.push(`Lặp lại nhiều (${countNum} lần)`);
-
-        if (reasons.length > 0) {
-          dtAlerts.push(`
-            <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:8px; padding:8px 12px; border-radius:12px; background:rgba(244,63,94,0.08); border:1px solid rgba(244,63,94,0.25);">
-              <div style="font-size:12.5px;">
-                <span class="badge-fail" style="margin-right:6px;">${code}</span>
-                <strong>${name}</strong> — <span style="color:#f43f5e; font-weight:800;">${reasons.join(' & ')}</span>
-                <span style="color:var(--text-sub); margin-left:6px;">(Tổng: ${totalTxt} | Công đoạn: ${procsTxt})</span>
-              </div>
-              <button type="button" class="action-chip-btn" onclick="navigateToAction('feedback', '${procsTxt.split(',')[0].trim()}', 'Cảnh báo Downtime ${code} (${name}): ${reasons.join(', ')}. Tổng dừng ${totalTxt}.')">🔧 Lập phiếu xử lý ➔</button>
-            </div>
-          `);
+  const dtCanvas = document.getElementById('dtParetoChart');
+  if (dtCanvas && typeof Chart !== 'undefined') {
+    if (dtParetoChartInst) dtParetoChartInst.destroy();
+    let runSumDt = 0;
+    dtParetoChartInst = new Chart(dtCanvas, {
+      data: {
+        labels: sortedDt.map(x => x.code),
+        datasets: Array.of(
+          { type: 'bar', label: 'Thời gian dừng (phút)', data: sortedDt.map(x => x.mins), backgroundColor: '#6faae0', borderRadius: 8, maxBarThickness: 38, yAxisID: 'y' },
+          { type: 'line', label: 'Tích lũy Pareto (%)', data: sortedDt.map(x => { runSumDt += x.mins; return totalUnplannedMin > 0 ? +((runSumDt / totalUnplannedMin) * 100).toFixed(1) : 0; }), borderColor: '#d97706', borderWidth: 3, tension: 0.25, pointRadius: 5, yAxisID: 'y1' }
+        )
+      },
+      options: {
+        responsive: true, maintainAspectRatio: false,
+        plugins: { legend: { position: 'bottom', labels: { color: textColor, font: { weight: '700' } } } },
+        scales: {
+          x: { ticks: { color: textColor, font: { weight: '700' } }, grid: { display: false } },
+          y: { beginAtZero: true, position: 'left', ticks: { color: textColor, font: { weight: '600' } }, grid: { display: false } },
+          y1: { beginAtZero: true, max: 114, position: 'right', ticks: { color: '#d97706', font: { weight: '700' }, callback: v => v + '%' }, grid: { display: false } }
         }
-      });
-      renderTabAlertBox('tab-downtime', 'dtSpecificAlertBanner', `🚨 CẢNH BÁO RIÊNG: CÓ ${dtAlerts.length} MÃ DỪNG MÁY VƯỢT NGƯỠNG TPM CẦN XỬ LÝ NGAY`, dtAlerts.join(''));
+      }
+    });
+  }
+
+  const sortedProcDt = Array.from(procDtMap.entries()).sort((a, b) => b.at(1) - a.at(1));
+  dtProcBarChartInst = drawHorizontalTopProcChart('dtProcBarChart', dtProcBarChartInst, sortedProcDt.map(x => x.at(0)), sortedProcDt.map(x => x.at(1)), 'p', '#16a34a', textColor);
+
+  renderDeepNgAndScrapCards(data, textColor);
+}
+// ==================== [KẾT THÚC KHUNG JS 10A] ====================
+// ==================== [BẮT ĐẦU KHUNG JS 10B: SCRAP COST ($), REVENUE ($), CPK & PARETO NG] ====================
+function calcZScoreFromYield(yieldRate) {
+  if (yieldRate >= 0.9999966) return 4.5;
+  if (yieldRate <= 0.0000034) return -4.5;
+  const p = yieldRate;
+  const a1 = -39.69683028665376, a2 = 220.9460984245205, a3 = -275.9285104469687;
+  const a4 = 138.3577518672690, a5 = -30.66479806614716, a6 = 2.506628277459239;
+  const b1 = -54.47609879822406, b2 = 161.5858368580409, b3 = -155.6989798598866;
+  const b4 = 66.80131188771972, b5 = -13.28068155288572;
+  const c1 = -0.007784894002430293, c2 = -0.3223964580411365, c3 = -2.400758277161838;
+  const c4 = -2.549732539343734, c5 = 4.374664141464968, c6 = 2.938163982698783;
+  const d1 = 0.007784695709041462, d2 = 0.3224671290700398, d3 = 2.445134137142996, d4 = 3.754408661907416;
+  const pLow = 0.02425, pHigh = 1 - pLow;
+  let q, r;
+  if (p < pLow) {
+    q = Math.sqrt(-2 * Math.log(p));
+    return (((((c1 * q + c2) * q + c3) * q + c4) * q + c5) * q + c6) / ((((d1 * q + d2) * q + d3) * q + d4) * q + 1);
+  } else if (p <= pHigh) {
+    q = p - 0.5; r = q * q;
+    return (((((a1 * r + a2) * r + a3) * r + a4) * r + a5) * r + a6) * q / (((((b1 * r + b2) * r + b3) * r + b4) * r + b5) * r + 1);
+  } else {
+    q = Math.sqrt(-2 * Math.log(1 - p));
+    return -(((((c1 * q + c2) * q + c3) * q + c4) * q + c5) * q + c6) / ((((d1 * q + d2) * q + d3) * q + d4) * q + 1);
+  }
+}
+
+function renderDeepNgAndScrapCards(data, textColor) {
+  const formatUsd = val => '$' + Number(val || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const ngMap = new Map();
+  const procNgStats = new Map();
+  let totalNgQty = 0, totalGoodQty = 0, totalAllProd = 0, totalScrapCost = 0, totalRevenue = 0;
+
+  data.forEach(r => {
+    const rowTot = Number(r.TotalQty || 0);
+    const rowGood = Number(r.GoodQty || 0);
+    const rowNg = Math.max(0, rowTot - rowGood);
+
+    let unitPrice = toCleanNum(r.Price, 0);
+    if (unitPrice <= 0 && typeof findAdminStandard === 'function') {
+      unitPrice = toCleanNum(findAdminStandard(r.Process, r.Project || '').Price, 0);
     }
 
-    // 2. Quét các mã Hàng Hư (NG) đang ở mức cảnh báo (Cpk < 1.00 hoặc Tỷ trọng > 30%)
-    const ngTbody = document.getElementById('table-ng-analysis');
-    if (ngTbody) {
-      const ngAlerts = new Array();
-      Array.from(ngTbody.rows).forEach(row => {
-        const code = row.cells.item(1)?.innerText.trim() || '';
-        const name = row.cells.item(2)?.innerText.trim() || '';
-        const countTxt = row.cells.item(3)?.innerText.trim() || '';
-        const qtyTxt = row.cells.item(4)?.innerText.trim() || '0';
-        const cpkTxt = row.cells.item(5)?.innerText.trim() || '2.00';
-        const shareTxt = row.cells.item(6)?.innerText.trim() || '0';
-        const procsTxt = row.cells.item(8)?.innerText.trim() || '';
+    totalNgQty += rowNg; totalGoodQty += rowGood; totalAllProd += rowTot;
+    totalScrapCost += rowNg * unitPrice;
+    totalRevenue += rowGood * unitPrice;
 
-        const cpkNum = parseFloat(cpkTxt);
-        const shareNum = parseFloat(shareTxt) || 0;
-        const reasons = new Array();
-        if (!isNaN(cpkNum) && cpkNum < 1.0) reasons.push(`Cpk mất kiểm soát (${cpkNum.toFixed(2)} < 1.00)`);
-        if (shareNum >= 30) reasons.push(`Chiếm tỷ trọng lớn (${shareNum}% tổng lỗi)`);
+    if (!procNgStats.has(r.Process)) procNgStats.set(r.Process, { ng: 0, tot: 0 });
+    const ps = procNgStats.get(r.Process); ps.ng += rowNg; ps.tot += rowTot;
 
-        if (reasons.length > 0) {
-          const statsPayload = `{ qty: ${parseInt(qtyTxt.replace(/[^\d]/g, '')) || 0}, share: ${shareNum}, count: ${parseInt(countTxt) || 0}, procs: new Set('${procsTxt}'.split(',').map(s=>s.trim()).filter(Boolean)) }`;
-          ngAlerts.push(`
-            <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:8px; padding:8px 12px; border-radius:12px; background:rgba(244,63,94,0.08); border:1px solid rgba(244,63,94,0.25);">
-              <div style="font-size:12.5px;">
-                <span class="badge-fail" style="margin-right:6px;">${code}</span>
-                <strong>${name}</strong> — <span style="color:#f43f5e; font-weight:800;">${reasons.join(' & ')}</span>
-                <span style="color:var(--text-sub); margin-left:6px;">(SL Hư: ${qtyTxt} | Công đoạn: ${procsTxt})</span>
-              </div>
-              <button type="button" class="action-chip-btn" onclick="openNgSolutionModal('${code}', ${statsPayload})">💡 Xem hướng khắc phục ➔</button>
-            </div>
-          `);
-        }
-      });
-      renderTabAlertBox('tab-ng', 'ngSpecificAlertBanner', `🚨 CẢNH BÁO RIÊNG: CÓ ${ngAlerts.length} MÃ LỖI HÀNG HƯ Ở MỨC NGUY HIỂM CẦN KHẮC PHỤC`, ngAlerts.join(''));
+    parseNgString(r.NgDetails).forEach(item => {
+      if (!item.code && item.qty <= 0) return;
+      const code = (item.code || 'KHÁC').trim();
+      if (!ngMap.has(code)) ngMap.set(code, { code, qty: 0, cost: 0, count: 0, procs: new Set() });
+      const e = ngMap.get(code);
+      e.qty += item.qty;
+      e.cost += item.qty * unitPrice;
+      e.count += 1;
+      e.procs.add(r.Process);
+    });
+  });
+
+  const sortedNg = Array.from(ngMap.values()).sort((a, b) => b.qty - a.qty);
+  const ngRatePct = totalAllProd > 0 ? +((totalNgQty / totalAllProd) * 100).toFixed(2) : 0;
+  const okRatePct = totalAllProd > 0 ? +((totalGoodQty / totalAllProd) * 100).toFixed(2) : 100;
+  const scrapToRevPct = totalRevenue > 0 ? +((totalScrapCost / totalRevenue) * 100).toFixed(2) : 0;
+  const dpmo = totalAllProd > 0 ? Math.round((totalNgQty / totalAllProd) * 1000000) : 0;
+
+  let sigmaLevel = 6.00, cpkVal = 2.00;
+  if (totalAllProd > 0 && totalNgQty > 0) {
+    const yieldRatio = Math.max(0.0001, Math.min(0.9999966, totalGoodQty / totalAllProd));
+    const zShortTerm = calcZScoreFromYield(yieldRatio) + 1.5;
+    sigmaLevel = +Math.max(0, Math.min(6.0, zShortTerm)).toFixed(2);
+    cpkVal = +Math.max(0, Math.min(2.0, sigmaLevel / 3)).toFixed(2);
+  }
+
+  const topNg = sortedNg.at(0);
+  const topNgPct = (topNg && totalNgQty > 0) ? +((topNg.qty / totalNgQty) * 100).toFixed(1) : 0;
+  const topNgInfo = topNg ? codeNGData.find(x => x.Code === topNg.code) : null;
+
+  if (document.getElementById('ng-kpi-revenue')) {
+    document.getElementById('ng-kpi-total').innerText = `${totalNgQty.toLocaleString()} pcs`;
+    document.getElementById('ng-kpi-total-all').innerText = `Tỉ lệ NG: ${ngRatePct}% (${totalAllProd.toLocaleString()} SP)`;
+    if (document.getElementById('ng-kpi-scrap-badge')) document.getElementById('ng-kpi-scrap-badge').innerText = `💸 Scrap Cost: ${formatUsd(totalScrapCost)}`;
+    renderRoundedSvgDonut('ring-ng-tab-rate', ngRatePct, `${ngRatePct}%`);
+
+    document.getElementById('ng-kpi-revenue').innerText = formatUsd(totalRevenue);
+    if (document.getElementById('ng-kpi-rev-sub')) document.getElementById('ng-kpi-rev-sub').innerText = `Hàng đạt: ${totalGoodQty.toLocaleString()} SP (${okRatePct}%)`;
+    if (document.getElementById('ng-kpi-rev-loss-badge')) document.getElementById('ng-kpi-rev-loss-badge').innerText = `Tỉ lệ Scrap / Doanh thu: ${scrapToRevPct}%`;
+    renderRoundedSvgDonut('ring-ng-tab-qual', okRatePct, `${Math.round(okRatePct)}%`);
+
+    document.getElementById('ng-kpi-top-code').innerText = topNg ? `${topNg.code} (${topNg.qty} pcs)` : '-';
+    document.getElementById('ng-kpi-top-name').innerText = topNgInfo ? topNgInfo.Name : (topNg ? 'Chưa đặt tên trong Admin' : 'Không có hàng hư');
+    if (document.getElementById('ng-kpi-top-badge')) {
+      document.getElementById('ng-kpi-top-badge').innerText = topNg ? `Chiếm ${topNgPct}% lỗi • Scrap: ${formatUsd(topNg.cost)}` : 'Chiếm 0% tổng lỗi • Scrap: $0.00';
     }
-  };
+    renderRoundedSvgDonut('ring-ng-tab-top', topNgPct, `${topNgPct}%`);
+
+    document.getElementById('ng-kpi-sigma').innerText = `Cpk ${cpkVal.toFixed(2)} • ${sigmaLevel.toFixed(2)}σ`;
+    document.getElementById('ng-kpi-dpmo-sub').innerText = `${dpmo.toLocaleString()} DPMO (${sortedNg.length} mã lỗi)`;
+    if (document.getElementById('ng-kpi-cpk-badge')) document.getElementById('ng-kpi-cpk-badge').innerText = `Tỉ lệ NG: ${ngRatePct}% • Chuẩn Cpk ≥ 1.33`;
+    renderRoundedSvgDonut('ring-ng-tab-sigma', Math.min(100, (sigmaLevel / 6.0) * 100), `${sigmaLevel.toFixed(1)}σ`);
+  }
+
+  const ngTbody = document.getElementById('table-ng-analysis');
+  if (ngTbody) {
+    ngTbody.innerHTML = '';
+    let cumNg = 0;
+    sortedNg.forEach((item, idx) => {
+      const share = totalNgQty > 0 ? +((item.qty / totalNgQty) * 100).toFixed(1) : 0;
+      cumNg = +(cumNg + share).toFixed(1);
+      const found = codeNGData.find(x => x.Code === item.code);
+      const errName = found ? found.Name : 'Chưa khai báo tên lỗi NG';
+      const row = ngTbody.insertRow();
+      row.insertCell().innerHTML = `<strong>#${idx + 1}</strong>`;
+      row.insertCell().innerHTML = `<span class="${(cumNg <= 85 || idx === 0) ? 'badge-fail' : 'badge-pass'}">${item.code}</span>`;
+      row.insertCell().innerHTML = `<strong>${errName}</strong>`;
+      row.insertCell().innerText = `${item.count} ca`;
+      row.insertCell().innerHTML = `<span style="color:#dc2626; font-weight:800">${item.qty.toLocaleString()} pcs (${formatUsd(item.cost)})</span>`;
+      row.insertCell().innerHTML = `<strong>${share}%</strong>`;
+      row.insertCell().innerHTML = `<span style="color:#4f46e5; font-weight:700">${Math.min(100, cumNg)}%</span>`;
+      row.insertCell().innerText = Array.from(item.procs).join(', ');
+      row.insertCell().innerText = (found && found.Action) ? found.Action : 'Kiểm tra thiết bị & thông số đầu ca';
+    });
+  }
+
+  const ngCanvas = document.getElementById('ngParetoChart');
+  if (ngCanvas && typeof Chart !== 'undefined') {
+    if (ngParetoChartInst) ngParetoChartInst.destroy();
+    let runSumNg = 0;
+    ngParetoChartInst = new Chart(ngCanvas, {
+      data: {
+        labels: sortedNg.map(x => x.code),
+        datasets: Array.of(
+          { type: 'bar', label: 'Số lượng hàng hư (pcs)', data: sortedNg.map(x => x.qty), backgroundColor: '#6faae0', borderRadius: 8, maxBarThickness: 38, yAxisID: 'y' },
+          { type: 'line', label: 'Tích lũy Pareto (%)', data: sortedNg.map(x => { runSumNg += x.qty; return totalNgQty > 0 ? +((runSumNg / totalNgQty) * 100).toFixed(1) : 0; }), borderColor: '#d97706', borderWidth: 3, tension: 0.25, pointRadius: 5, yAxisID: 'y1' }
+        )
+      },
+      options: {
+        responsive: true, maintainAspectRatio: false,
+        plugins: { legend: { position: 'bottom', labels: { color: textColor, font: { weight: '700' } } } },
+        scales: {
+          x: { ticks: { color: textColor, font: { weight: '700' } }, grid: { display: false } },
+          y: { beginAtZero: true, position: 'left', ticks: { color: textColor, font: { weight: '600' } }, grid: { display: false } },
+          y1: { beginAtZero: true, max: 114, position: 'right', ticks: { color: '#d97706', font: { weight: '700' }, callback: v => v + '%' }, grid: { display: false } }
+        }
+      }
+    });
+  }
+
+  const procNgRates = Array.from(procNgStats.entries())
+    .map(([p, s]) => ({ p, rate: s.tot > 0 ? +((s.ng / s.tot) * 100).toFixed(2) : 0 }))
+    .filter(x => x.rate > 0)
+    .sort((a, b) => b.rate - a.rate);
+  ngProcBarChartInst = drawHorizontalTopProcChart('ngProcBarChart', ngProcBarChartInst, procNgRates.map(x => x.p), procNgRates.map(x => x.rate), '%', '#16a34a', textColor);
+}
+// ==================== [KẾT THÚC KHUNG JS 10B] ====================
+// ==================== [BẮT ĐẦU KHUNG JS 10C: BIỂU ĐỒ VÒM TRÒN, GRADIENT & THỜI TIẾT HEADER] ====================
+(function initVisualsAndLiveHeader() {
+  const oldSvg = document.getElementById('floworaSvgDefs');
+  if (oldSvg) oldSvg.remove();
+  const svgWrap = document.createElement('div');
+  svgWrap.id = 'floworaSvgDefs';
+  svgWrap.style.cssText = 'position:absolute; width:0; height:0; overflow:hidden; pointer-events:none;';
+  svgWrap.innerHTML = `<svg width="0" height="0"><defs><linearGradient id="floworaMultiGrad" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#16a34a"/><stop offset="55%" stop-color="#2563eb"/><stop offset="100%" stop-color="#8b5cf6"/></linearGradient></defs></svg>`;
+  document.body.appendChild(svgWrap);
+
+  if (typeof Chart !== 'undefined') {
+    const ARCH_PALETTE = Array.of('#a3e685', '#76d794', '#63cfc9', '#9cd6ea', '#6faae0');
+    Chart.register({
+      id: 'finalPastelArchCharts',
+      beforeUpdate(chart) {
+        if (document.body.classList.contains('dark-mode')) return;
+        const id = chart.canvas?.id;
+        if (id === 'procOeeChart' && chart.data.datasets.length >= 1) {
+          const ds0 = chart.data.datasets.at(0);
+          ds0.backgroundColor = ds0.data.map((_, i) => ARCH_PALETTE.at(i % ARCH_PALETTE.length));
+          ds0.borderRadius = { topLeft: 22, topRight: 22 };
+        }
+        if (id === 'lossChart' && chart.data.datasets.length >= 4) {
+          chart.data.datasets.at(0).backgroundColor = '#6faae0';
+          chart.data.datasets.at(1).backgroundColor = '#63cfc9';
+          chart.data.datasets.at(2).backgroundColor = '#76d794';
+          chart.data.datasets.at(3).backgroundColor = '#a3e685';
+        }
+        if (id === 'dtParetoChart' || id === 'ngParetoChart') {
+          const barDs = chart.data.datasets.at(0);
+          if (barDs) {
+            barDs.backgroundColor = barDs.data.map((_, i) => ARCH_PALETTE.at(i % ARCH_PALETTE.length));
+            barDs.borderRadius = { topLeft: 18, topRight: 18 };
+          }
+        }
+      },
+      beforeDatasetDraw(chart, args) {
+        if (document.body.classList.contains('dark-mode')) return;
+        const id = chart.canvas?.id;
+        if ((id === 'procOeeChart' || id === 'dtParetoChart' || id === 'ngParetoChart') && args.index === 0) {
+          const area = chart.chartArea;
+          const meta = chart.getDatasetMeta(0);
+          if (!area || !meta || meta.hidden) return;
+          const ctx = chart.ctx;
+          ctx.save();
+          ctx.fillStyle = '#f1f4f8';
+          meta.data.forEach(bar => {
+            const w = bar.width || 36;
+            ctx.beginPath();
+            if (ctx.roundRect) ctx.roundRect(bar.x - w / 2, area.top, w, area.bottom - area.top, new Array(22, 22, 0, 0));
+            else ctx.rect(bar.x - w / 2, area.top, w, area.bottom - area.top);
+            ctx.fill();
+          });
+          ctx.restore();
+        }
+      },
+      afterDatasetsDraw(chart) {
+        if (document.body.classList.contains('dark-mode')) return;
+        if (chart.canvas?.id === 'procOeeChart') {
+          const ctx = chart.ctx;
+          const meta = chart.getDatasetMeta(0);
+          if (!meta || meta.hidden) return;
+          ctx.save();
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'top';
+          ctx.font = 'bold 12px sans-serif';
+          ctx.fillStyle = '#ffffff';
+          meta.data.forEach((bar, idx) => {
+            const val = chart.data.datasets.at(0).data.at(idx);
+            if (val > 0 && (bar.base - bar.y) >= 28) ctx.fillText(val + '%', bar.x, bar.y + 10);
+          });
+          ctx.restore();
+        }
+      }
+    });
+  }
+
+  function updateHeroGreetingAndDate() {
+    const now = new Date();
+    const hour = now.getHours();
+    let greetText = 'Chào buổi sáng, Quản Lý Sản Xuất';
+    let timeIcon = '☀️';
+    if (hour >= 12 && hour < 18) { greetText = 'Chào buổi chiều, Quản Lý Sản Xuất'; timeIcon = '🌤️'; }
+    else if (hour >= 18 || hour < 5) { greetText = 'Chào buổi tối, Quản Lý Sản Xuất'; timeIcon = '🌙'; }
+
+    if (document.getElementById('heroGreetingText')) document.getElementById('heroGreetingText').innerText = greetText;
+    if (document.getElementById('heroTimeIcon')) document.getElementById('heroTimeIcon').innerText = timeIcon;
+
+    const daysVi = Array.of('Chủ Nhật', 'Thứ Hai', 'Thứ Ba', 'Thứ Tư', 'Thứ Năm', 'Thứ Sáu', 'Thứ Bảy');
+    const dd = String(now.getDate()).padStart(2, '0');
+    const mm = now.getMonth() + 1;
+    const yyyy = now.getFullYear();
+
+    if (document.getElementById('hwSolarDate')) document.getElementById('hwSolarDate').innerText = `${daysVi.at(now.getDay())}, ${dd} Th${mm} ${yyyy}`;
+    const lunarEl = document.getElementById('hwLunarDate');
+    if (lunarEl) {
+      const timeStr = `${String(hour).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+      try {
+        const lunarFmt = new Intl.DateTimeFormat('vi-VN-u-ca-chinese', { day: 'numeric', month: 'numeric' }).format(now);
+        lunarEl.innerText = `Âm lịch: ${lunarFmt} • ${timeStr}`;
+      } catch (e) { lunarEl.innerText = `Giờ hiện tại: ${timeStr}`; }
+    }
+  }
+
+  async function fetchLiveWeather(lat, lon, locLabel) {
+    try {
+      const apiUrl = `https://open-meteo.com{lat}&longitude=${lon}&current_weather=true`;
+      const res = await fetch(apiUrl);
+      const data = await res.json();
+      if (data && data.current_weather) {
+        const temp = Math.round(data.current_weather.temperature);
+        const code = data.current_weather.weathercode;
+        const info = code === 0 ? { icon: '☀️', text: 'Trời quang nắng' } : code <= 3 ? { icon: '⛅', text: 'Có mây nhẹ' } : code <= 67 ? { icon: '🌧️', text: 'Có mưa rào' } : { icon: '⛈️', text: 'Dông bão' };
+        if (document.getElementById('hwTemp')) document.getElementById('hwTemp').innerText = `${temp}°C`;
+        if (document.getElementById('hwWeatherIcon')) document.getElementById('hwWeatherIcon').innerText = info.icon;
+        if (document.getElementById('hwCondition')) document.getElementById('hwCondition').innerText = info.text;
+        if (document.getElementById('hwLocation')) document.getElementById('hwLocation').innerText = `📍 ${locLabel}`;
+      }
+    } catch (e) {}
+  }
+
+  updateHeroGreetingAndDate();
+  setInterval(updateHeroGreetingAndDate, 30000);
+  if (navigator.geolocation) {
+    navigator.geolocation.getCurrentPosition(
+      pos => fetchLiveWeather(pos.coords.latitude.toFixed(4), pos.coords.longitude.toFixed(4), 'Khu vực nhà máy'),
+      () => fetchLiveWeather(10.8231, 106.6297, 'TP. Hồ Chí Minh'),
+      { timeout: 5000 }
+    );
+  } else {
+    fetchLiveWeather(10.8231, 106.6297, 'TP. Hồ Chí Minh');
+  }
 })();
-// ==================== [KẾT THÚC KHUNG JS BỔ SUNG CẢNH BÁO RIÊNG] ====================
-// ==================== [BẮT ĐẦU KHUNG JS 12A: POPUP KẾ HOẠCH XỬ LÝ DOWNTIME (TPM)] ====================
-let hasAutoShownAnomalyModal = false;
+// ==================== [KẾT THÚC KHUNG JS 10C] ====================
+// ==================== [BẮT ĐẦU KHUNG JS 11A: POPUP CHẨN ĐOÁN CHUYÊN SÂU & LIÊN KẾT ĐA CHIỀU] ====================
+function getCurrentFilteredRecords() {
+  const fProj = document.getElementById('filterProject')?.value || 'ALL';
+  const fProc = document.getElementById('filterProcess')?.value || 'ALL';
+  const fDate = document.getElementById('filterDate')?.value || '';
+  const fMonth = document.getElementById('filterMonth')?.value || 'ALL';
+  const fYear = document.getElementById('filterYear')?.value || 'ALL';
+  const fShift = document.getElementById('filterShift')?.value || 'ALL';
 
-window.openDtSolutionModal = function(dtCode, stats = {}) {
+  return rawData.filter(row => {
+    const rowDateStr = String(row.Date).substring(0, 10);
+    if (fProj !== 'ALL' && String(row.Project || '').trim() !== fProj) return false;
+    if (fProc !== 'ALL' && String(row.Process || '').trim() !== fProc) return false;
+    if (fShift !== 'ALL' && row.Shift !== fShift) return false;
+    if (fDate && rowDateStr !== fDate) return false;
+    if (fMonth !== 'ALL' && String(row.Month) !== fMonth) return false;
+    if (fYear !== 'ALL' && String(row.Year) !== fYear) return false;
+    return true;
+  });
+}
+
+function openCustomSolutionModal({ title, subtitle, statsHtml, tableHeaders, rowsHtml, fbProcess, fbText, targetTab, targetProc }) {
   const modal = document.getElementById('actionPlanModal');
   if (!modal) return;
 
-  const found = codeDTData.find(x => String(x.Code).trim().toLowerCase() === String(dtCode).trim().toLowerCase());
-  const errName = found ? found.Name : 'Chưa khai báo tên mã dừng trong Admin';
-  const procStr = stats.procs ? Array.from(stats.procs).join(', ') : 'Tất cả công đoạn';
-  const firstProc = stats.procs ? (Array.from(stats.procs).at(0) || '') : '';
-  const mttr = stats.mttr || 0;
-  const count = stats.count || 0;
-  const mins = stats.mins || 0;
-
-  let rootCauseGuess = 'Hao mòn cơ khí ngẫu nhiên hoặc thiếu kiểm tra đầu ca.';
-  let actionSteps = '1. Lập tức kiểm tra cảm biến, khí nén và cơ cấu kẹp tại máy.\n2. Bổ sung vào checklist kiểm tra đầu ca (Autonomous Maintenance).\n3. Chuẩn bị sẵn phụ tùng thay nhanh (SMED) tại tủ kỹ thuật.';
-
-  if (mttr > 30 && count >= 3) {
-    rootCauseGuess = 'Lỗi mãn tính nghiêm trọng (vừa lặp lại nhiều lần, vừa mất nhiều thời gian sửa chữa).';
-    actionSteps = '1. Dừng máy đánh giá lại toàn bộ cụm chi tiết gây lỗi (Why-Why Analysis).\n2. Thay mới linh kiện chuẩn thay vì sửa chữa chắp vá.\n3. Đào tạo lại thao tác chuẩn cho kỹ thuật viên trực ca.';
-  } else if (mttr > 30) {
-    rootCauseGuess = 'Thời gian chẩn đoán và tháo lắp sửa chữa kéo dài (MTTR > 30p/lần).';
-    actionSteps = '1. Chuẩn hóa quy trình xử lý sự cố bằng hình ảnh trực quan tại máy.\n2. Sắp xếp lại dụng cụ & phụ tùng dự phòng ngay gần dây chuyền.';
-  } else if (count >= 3) {
-    rootCauseGuess = 'Dừng vặt lặp lại liên tục (Micro-stops), gây mất nhịp sản xuất.';
-    actionSteps = '1. Vệ sinh công nghiệp, siết chặt các điểm tiếp xúc và cảm biến.\n2. Theo dõi sát trong 3 ca liên tiếp để bắt đúng thời điểm phát sinh.';
-  }
-
-  document.getElementById('apModalTitle').innerText = `⏱️ Kế Hoạch Xử Lý Downtime: ${dtCode} - ${errName}`;
-  document.getElementById('apModalSub').innerText = `Phân tích độ tin cậy TPM & Liên kết truy vết ca sản xuất`;
+  document.getElementById('apModalTitle').innerText = title;
+  document.getElementById('apModalSub').innerText = subtitle;
 
   document.getElementById('apModalBody').innerHTML = `
-    <div class="ap-summary-grid">
-      <div class="ap-stat-card">
-        <div class="ap-stat-label">Mã Dừng & Tên Sự Cố</div>
-        <div class="ap-stat-val" style="color:#f43f5e; font-size:16px;">${dtCode} — ${errName}</div>
-      </div>
-      <div class="ap-stat-card">
-        <div class="ap-stat-label">Tổng Phút Dừng / Tần Suất</div>
-        <div class="ap-stat-val" style="color:#f97316">${mins.toLocaleString()}p <span style="font-size:13px; color:var(--text-sub);">(${count} lần)</span></div>
-      </div>
-      <div class="ap-stat-card">
-        <div class="ap-stat-label">MTTR (TB Sửa / Lần)</div>
-        <div class="ap-stat-val" style="color:${mttr > 30 ? '#f43f5e' : '#10b981'}">${mttr}p/lần</div>
-      </div>
-      <div class="ap-stat-card">
-        <div class="ap-stat-label">Công Đoạn Ảnh Hưởng</div>
-        <div class="ap-stat-val" style="font-size:14px; color:var(--text-main);">${procStr}</div>
-      </div>
-    </div>
-    <div class="ap-section-title">📌 KẾ HOẠCH HÀNH ĐỘNG KHẮC PHỤC THEO CHUẨN TPM</div>
+    <div class="ap-summary-grid">${statsHtml}</div>
+    <div class="ap-section-title">📋 CHI TIẾT PHÂN TÍCH &amp; HƯỚNG GIẢI QUYẾT ĐỀ XUẤT</div>
     <div class="table-responsive">
       <table class="modern-table">
-        <thead><tr><th style="width:35%;">🔎 Nhận Định Nguyên Nhân</th><th style="width:65%;">🛠️ Kế Hoạch Hành Động Đề Xuất</th></tr></thead>
-        <tbody><tr>
-          <td style="font-weight:700; color:#f97316; line-height:1.5;">${rootCauseGuess}</td>
-          <td style="font-weight:700; color:#10b981; line-height:1.6; white-space:pre-line;">${actionSteps}</td>
-        </tr></tbody>
+        <thead><tr>${tableHeaders.map(h => `<th>${h}</th>`).join('')}</tr></thead>
+        <tbody>${rowsHtml}</tbody>
       </table>
-    </div>`;
+    </div>
+  `;
 
-  const fbDraft = `[Kế hoạch xử lý Downtime: ${dtCode} - ${errName}]\n- Công đoạn: ${procStr} (${count} lần, tổng ${mins}p, MTTR: ${mttr}p/lần)\n- Nhận định: ${rootCauseGuess}\n- Hành động:\n${actionSteps}`;
   document.getElementById('btnCloseApModal').onclick = () => { modal.style.display = 'none'; };
   modal.onclick = e => { if (e.target === modal) modal.style.display = 'none'; };
-  document.getElementById('btnApSendFeedback').onclick = () => { modal.style.display = 'none'; navigateToAction('feedback', firstProc, fbDraft); };
-  document.getElementById('btnApViewRecords').onclick = () => {
-    modal.style.display = 'none';
-    if (document.getElementById('searchRecordText')) document.getElementById('searchRecordText').value = dtCode;
-    navigateToAction('records', firstProc);
-  };
+
+  const btnFb = document.getElementById('btnApSendFeedback');
+  if (btnFb) {
+    btnFb.innerText = '📨 Tạo Phiếu Xử Lý Ở Tab Phản Hồi';
+    btnFb.onclick = () => {
+      modal.style.display = 'none';
+      navigateToAction('feedback', fbProcess || '', fbText || title);
+    };
+  }
+
+  const btnView = document.getElementById('btnApViewRecords');
+  if (btnView) {
+    const tabLabels = {
+      downtime: '⏱️ Mở Tab Phân Tích Downtime',
+      ng: '⚠️ Mở Tab Phân Tích Hàng Hư',
+      admin: '⚙️ Mở Tab Admin (Sửa C/T)',
+      records: '📋 Xem Dữ Liệu Đã Nhập'
+    };
+    btnView.innerText = tabLabels[targetTab] || '📋 Xem Dữ Liệu Chi Tiết';
+    btnView.onclick = () => {
+      modal.style.display = 'none';
+      navigateToAction(targetTab || 'records', targetProc || '');
+    };
+  }
+
   modal.style.display = 'flex';
+}
+
+function openKpiDiagnosisPopup(factorType) {
+  const records = getCurrentFilteredRecords();
+  if (!records.length) return alert('Chưa có dữ liệu trong khoảng lọc hiện tại để phân tích!');
+
+  if (factorType === 'AVAIL') {
+    const badRows = records
+      .filter(r => Number(r.DownTime_Min) > 0)
+      .sort((a, b) => Number(b.DownTime_Min) - Number(a.DownTime_Min))
+      .slice(0, 6);
+
+    const totalDown = records.reduce((s, r) => s + Number(r.DownTime_Min || 0), 0);
+    const totalPlan = records.reduce((s, r) => s + Number(r.PlanTime_Min || 0), 0);
+
+    const statsHtml = `
+      <div class="ap-stat-card"><div class="ap-stat-label">Tổng Dừng Ngoài KH</div><div class="ap-stat-val" style="color:#dc2626">${totalDown.toLocaleString()} phút</div></div>
+      <div class="ap-stat-card"><div class="ap-stat-label">Tổng Thời Gian KH</div><div class="ap-stat-val" style="color:#0284c7">${totalPlan.toLocaleString()} phút</div></div>
+      <div class="ap-stat-card"><div class="ap-stat-label">Số Ca Bị Dừng Máy</div><div class="ap-stat-val" style="color:#d97706">${badRows.length} / ${records.length} ca</div></div>
+      <div class="ap-stat-card"><div class="ap-stat-label">Mục Tiêu Hành Động</div><div class="ap-stat-val" style="color:#059669">Giảm MTTR &lt; 15p</div></div>
+    `;
+
+    const rowsHtml = badRows.length === 0
+      ? `<tr><td colspan="5" style="text-align:center;font-weight:700;color:#059669">✅ Không có sự cố dừng máy ngoài kế hoạch!</td></tr>`
+      : badRows.map(r => `
+        <tr>
+          <td><strong>${String(r.Date).substring(0, 10)} (${r.Shift})</strong></td>
+          <td>${r.Project ? r.Project + ' - ' : ''}${r.Process}</td>
+          <td style="color:#dc2626;font-weight:800">${r.DownTime_Min}p / ${r.PlanTime_Min}p</td>
+          <td>${r.DtDetails || '-'}</td>
+          <td>Kiểm tra bảo trì phòng ngừa (TPM) &amp; chuẩn bị sẵn vật tư thay nhanh (SMED)</td>
+        </tr>
+      `).join('');
+
+    openCustomSolutionModal({
+      title: '⏱️ Chẩn Đoán Tổn Thất Availability (Dừng Máy & A Loss)',
+      subtitle: 'Top các ca làm việc có thời gian dừng máy cao nhất gây giảm OEE',
+      statsHtml,
+      tableHeaders: ['Ngày / Ca', 'Project - Công đoạn', 'Dừng / Plan', 'Mã lỗi dừng', 'Giải pháp khắc phục'],
+      rowsHtml,
+      fbProcess: badRows[0]?.Process || '',
+      fbText: `Đề xuất kiểm tra & giảm dừng máy (Tổng dừng: ${totalDown} phút).`,
+      targetTab: 'downtime',
+      targetProc: badRows[0]?.Process || ''
+    });
+  } else if (factorType === 'PERF') {
+    const slowRows = records
+      .filter(r => Number(r.Performance) < 95)
+      .sort((a, b) => Number(a.Performance) - Number(b.Performance))
+      .slice(0, 6);
+
+    const statsHtml = `
+      <div class="ap-stat-card"><div class="ap-stat-label">Số Ca Chậm Tốc Độ</div><div class="ap-stat-val" style="color:#d97706">${slowRows.length} / ${records.length} ca</div></div>
+      <div class="ap-stat-card"><div class="ap-stat-label">Nguyên Nhân Phổ Biến</div><div class="ap-stat-val" style="color:#5b54d6">Chờ phôi / C/T lệch</div></div>
+      <div class="ap-stat-card"><div class="ap-stat-label">Kiểm Tra Chuẩn</div><div class="ap-stat-val" style="color:#0284c7">Đo lại Cycle Time</div></div>
+      <div class="ap-stat-card"><div class="ap-stat-label">Mục Tiêu Performance</div><div class="ap-stat-val" style="color:#059669">≥ 95.0%</div></div>
+    `;
+
+    const rowsHtml = slowRows.length === 0
+      ? `<tr><td colspan="5" style="text-align:center;font-weight:700;color:#059669">✅ Tốc độ vận hành đạt chuẩn trên toàn bộ các ca!</td></tr>`
+      : slowRows.map(r => `
+        <tr>
+          <td><strong>${String(r.Date).substring(0, 10)} (${r.Shift})</strong></td>
+          <td>${r.Project ? r.Project + ' - ' : ''}${r.Process}</td>
+          <td style="color:#d97706;font-weight:800">${r.Performance}%</td>
+          <td>UPH: <strong>${r.ActualUPH}</strong> (C/T: ${r.CycleTime_Sec}s)</td>
+          <td>Đo bấm giờ thực tế tại máy; nếu C/T chuẩn sai hãy cập nhật lại ở Tab Admin</td>
+        </tr>
+      `).join('');
+
+    openCustomSolutionModal({
+      title: '⚡ Chẩn Đoán Tổn Thất Performance (Tốc Độ & UPH)',
+      subtitle: 'Các công đoạn có hiệu suất tốc độ thấp hơn định mức Cycle Time',
+      statsHtml,
+      tableHeaders: ['Ngày / Ca', 'Project - Công đoạn', 'Performance', 'UPH / C/T', 'Giải pháp khắc phục'],
+      rowsHtml,
+      fbProcess: slowRows[0]?.Process || '',
+      fbText: `Kiểm tra tốc độ máy & định mức Cycle Time tại công đoạn ${slowRows[0]?.Process || ''}.`,
+      targetTab: 'admin',
+      targetProc: slowRows[0]?.Process || ''
+    });
+  } else {
+    const ngRows = records
+      .filter(r => (Number(r.TotalQty) - Number(r.GoodQty)) > 0)
+      .sort((a, b) => (Number(b.TotalQty) - Number(b.GoodQty)) - (Number(a.TotalQty) - Number(a.GoodQty)))
+      .slice(0, 6);
+
+    const totalNg = records.reduce((s, r) => s + Math.max(0, Number(r.TotalQty) - Number(r.GoodQty)), 0);
+
+    const statsHtml = `
+      <div class="ap-stat-card"><div class="ap-stat-label">Tổng Sản Lượng NG</div><div class="ap-stat-val" style="color:#dc2626">${totalNg.toLocaleString()} pcs</div></div>
+      <div class="ap-stat-card"><div class="ap-stat-label">Số Ca Phát Sinh Lỗi</div><div class="ap-stat-val" style="color:#d97706">${ngRows.length} / ${records.length} ca</div></div>
+      <div class="ap-stat-card"><div class="ap-stat-label">Biện Pháp Ngăn Chặn</div><div class="ap-stat-val" style="color:#0284c7">First Piece Check</div></div>
+      <div class="ap-stat-card"><div class="ap-stat-label">Mục Tiêu Quality</div><div class="ap-stat-val" style="color:#059669">≥ 99.0%</div></div>
+    `;
+
+    const rowsHtml = ngRows.length === 0
+      ? `<tr><td colspan="5" style="text-align:center;font-weight:700;color:#059669">✅ Không phát sinh sản phẩm lỗi NG!</td></tr>`
+      : ngRows.map(r => {
+        const ng = Math.max(0, Number(r.TotalQty) - Number(r.GoodQty));
+        return `
+          <tr>
+            <td><strong>${String(r.Date).substring(0, 10)} (${r.Shift})</strong></td>
+            <td>${r.Project ? r.Project + ' - ' : ''}${r.Process}</td>
+            <td style="color:#dc2626;font-weight:800">${ng.toLocaleString()} pcs (Q: ${r.Quality}%)</td>
+            <td>${r.NgDetails || '-'}</td>
+            <td>Kiểm tra mẫu đầu ca (First Piece), hiệu chỉnh thông số khuôn/máy theo mã lỗi</td>
+          </tr>
+        `;
+      }).join('');
+
+    openCustomSolutionModal({
+      title: '⚠️ Chẩn Đoán Tổn Thất Quality (Hàng Hư NG & Scrap Cost)',
+      subtitle: 'Top các ca phát sinh sản phẩm lỗi NG cần khoanh vùng xử lý',
+      statsHtml,
+      tableHeaders: ['Ngày / Ca', 'Project - Công đoạn', 'SL NG / Quality', 'Chi tiết mã NG', 'Giải pháp khắc phục'],
+      rowsHtml,
+      fbProcess: ngRows[0]?.Process || '',
+      fbText: `Khoanh vùng & xử lý lỗi chất lượng (Tổng NG: ${totalNg} pcs).`,
+      targetTab: 'ng',
+      targetProc: ngRows[0]?.Process || ''
+    });
+  }
+}
+// ==================== [KẾT THÚC KHUNG JS 11A] ====================
+// ==================== [BẮT ĐẦU KHUNG JS 11B: GẮN SỰ KIỆN LIÊN KẾT THẺ KPI, BẢNG NG/DT & PROJECT] ====================
+(function attachSmartPopupLinks() {
+  function openNgCodeDetailPopup(ngCode) {
+    const cleanCode = String(ngCode || '').trim();
+    if (!cleanCode) return;
+
+    const info = codeNGData.find(x => String(x.Code).trim().toLowerCase() === cleanCode.toLowerCase()) || {};
+    const records = getCurrentFilteredRecords().filter(r =>
+      parseNgString(r.NgDetails).some(item => String(item.code).trim().toLowerCase() === cleanCode.toLowerCase())
+    );
+
+    let totalQty = 0;
+    records.forEach(r => {
+      parseNgString(r.NgDetails).forEach(item => {
+        if (String(item.code).trim().toLowerCase() === cleanCode.toLowerCase()) totalQty += Number(item.qty || 0);
+      });
+    });
+
+    const statsHtml = `
+      <div class="ap-stat-card"><div class="ap-stat-label">Mã Lỗi NG</div><div class="ap-stat-val" style="color:#dc2626">${cleanCode}</div></div>
+      <div class="ap-stat-card"><div class="ap-stat-label">Tổng SL Hư</div><div class="ap-stat-val" style="color:#d97706">${totalQty.toLocaleString()} pcs</div></div>
+      <div class="ap-stat-card"><div class="ap-stat-label">Số Ca Bị Lỗi</div><div class="ap-stat-val" style="color:#0284c7">${records.length} ca</div></div>
+      <div class="ap-stat-card"><div class="ap-stat-label">Tên Lỗi Chuẩn</div><div class="ap-stat-val" style="font-size:14px;color:#059669">${info.Name || 'Chưa khai báo'}</div></div>
+    `;
+
+    const causeBox = `
+      <tr>
+        <td><span class="badge-fail">Nguyên nhân gốc</span></td>
+        <td colspan="3"><strong>${info.Cause || 'Chưa cập nhật nguyên nhân trong Admin — Cần kiểm tra thiết bị, nguyên liệu & thao tác.'}</strong></td>
+      </tr>
+      <tr>
+        <td><span class="badge-pass">Hướng khắc phục</span></td>
+        <td colspan="3" style="color:#047857;font-weight:700">${info.Action || 'Kiểm tra mẫu đầu ca (First Piece), vệ sinh khuôn/đồ gá và hiệu chỉnh lại thông số chuẩn.'}</td>
+      </tr>
+    `;
+
+    const shiftRows = records.slice(0, 6).map(r => {
+      const found = parseNgString(r.NgDetails).find(x => String(x.code).trim().toLowerCase() === cleanCode.toLowerCase());
+      return `
+        <tr>
+          <td>${String(r.Date).substring(0, 10)} (${r.Shift})</td>
+          <td>${r.Project ? r.Project + ' - ' : ''}${r.Process}</td>
+          <td style="color:#dc2626;font-weight:800">${found ? found.qty : 0} pcs</td>
+          <td>${r.NgDetails}</td>
+        </tr>
+      `;
+    }).join('');
+
+    openCustomSolutionModal({
+      title: `⚠️ Hướng Dẫn Xử Lý Lỗi Hàng Hư: ${cleanCode}${info.Name ? ' - ' + info.Name : ''}`,
+      subtitle: 'Tra cứu nguyên nhân gốc, phương án khắc phục QC & danh sách các ca phát sinh',
+      statsHtml,
+      tableHeaders: ['Phân mục / Ngày', 'Công đoạn / Chi tiết', 'Số lượng', 'Ghi chú ca'],
+      rowsHtml: causeBox + shiftRows,
+      fbProcess: records[0]?.Process || '',
+      fbText: `Xử lý lỗi ${cleanCode} (${info.Name || ''}) - Tổng ${totalQty} pcs.\n- Nguyên nhân: ${info.Cause || 'Cần kiểm tra'}\n- Khắc phục: ${info.Action || 'Hiệu chỉnh thông số'}`,
+      targetTab: 'admin',
+      targetProc: records[0]?.Process || ''
+    });
+  }
+
+  function openDtCodeDetailPopup(dtCode) {
+    const cleanCode = String(dtCode || '').trim();
+    if (!cleanCode) return;
+
+    const info = codeDTData.find(x => String(x.Code).trim().toLowerCase() === cleanCode.toLowerCase()) || {};
+    const records = getCurrentFilteredRecords().filter(r =>
+      parseHistoryString(r.DtHistory, r.DtDetails).some(item => String(item.code).trim().toLowerCase() === cleanCode.toLowerCase())
+    );
+
+    const statsHtml = `
+      <div class="ap-stat-card"><div class="ap-stat-label">Mã Dừng Máy</div><div class="ap-stat-val" style="color:#dc2626">${cleanCode}</div></div>
+      <div class="ap-stat-card"><div class="ap-stat-label">Tên Sự Cố</div><div class="ap-stat-val" style="font-size:14px;color:#0284c7">${info.Name || 'Chưa đặt tên'}</div></div>
+      <div class="ap-stat-card"><div class="ap-stat-label">Số Ca Bị Dừng</div><div class="ap-stat-val" style="color:#d97706">${records.length} ca</div></div>
+      <div class="ap-stat-card"><div class="ap-stat-label">Checklist TPM</div><div class="ap-stat-val" style="font-size:14px;color:#059669">Kiểm tra &amp; Chuẩn hóa</div></div>
+    `;
+
+    const actionGuide = `
+      <tr>
+        <td><span class="badge-fail">Bước 1: Khoanh vùng</span></td>
+        <td colspan="3">Kiểm tra nhật ký dừng máy tại các công đoạn phát sinh mã <strong>${cleanCode}</strong> để xác định lỗi lặp lại theo ca/máy.</td>
+      </tr>
+      <tr>
+        <td><span class="badge-pass">Bước 2: Xử lý TPM</span></td>
+        <td colspan="3" style="color:#047857;font-weight:700">Bổ sung vật tư dự phòng nhanh tại line, kiểm tra cảm biến/cơ khí đầu ca và lập phiếu bảo trì phòng ngừa.</td>
+      </tr>
+    `;
+
+    const shiftRows = records.slice(0, 6).map(r => `
+      <tr>
+        <td>${String(r.Date).substring(0, 10)} (${r.Shift})</td>
+        <td>${r.Project ? r.Project + ' - ' : ''}${r.Process}</td>
+        <td style="color:#dc2626;font-weight:800">${r.DownTime_Min} phút</td>
+        <td>${r.DtDetails}</td>
+      </tr>
+    `).join('');
+
+    openCustomSolutionModal({
+      title: `⏱️ Phân Tích & Khắc Phục Mã Dừng Máy: ${cleanCode}${info.Name ? ' - ' + info.Name : ''}`,
+      subtitle: 'Chi tiết các ca bị dừng máy & quy trình xử lý sự cố TPM',
+      statsHtml,
+      tableHeaders: ['Bước / Ngày', 'Công đoạn / Nội dung', 'Thời gian dừng', 'Chi tiết dừng máy'],
+      rowsHtml: actionGuide + shiftRows,
+      fbProcess: records[0]?.Process || '',
+      fbText: `Lập phiếu xử lý sự cố dừng máy mã ${cleanCode} (${info.Name || ''}).`,
+      targetTab: 'records',
+      targetProc: records[0]?.Process || ''
+    });
+  }
+
+  // Gắn sự kiện click trực tiếp lên 4 thẻ KPI của Dashboard OEE & UPH
+  const kpiTriggers = Array.of(
+    { cardId: 'kpi-oee', type: 'AVAIL' },
+    { cardId: 'kpi-avail', type: 'AVAIL' },
+    { cardId: 'kpi-perf', type: 'PERF' },
+    { cardId: 'kpi-qual', type: 'QUAL' },
+    { cardId: 'kpi-uph', type: 'PERF' },
+    { cardId: 'kpi-ng', type: 'QUAL' },
+    { cardId: 'kpi-ng-rate', type: 'QUAL' }
+  );
+
+  kpiTriggers.forEach(item => {
+    const valEl = document.getElementById(item.cardId);
+    const card = valEl?.closest('.kpi-subcard');
+    if (card) {
+      card.style.cursor = 'pointer';
+      card.title = 'Bấm để xem phân tích chi tiết & hướng giải quyết';
+      card.addEventListener('click', () => openKpiDiagnosisPopup(item.type));
+    }
+  });
+
+  // Lắng nghe click thông minh vào mã lỗi trong bảng Hàng Hư, bảng Downtime hoặc tên Project
+  document.addEventListener('click', function(e) {
+    const ngCell = e.target.closest('#table-ng-analysis tr td:nth-child(2)');
+    if (ngCell) {
+      openNgCodeDetailPopup(ngCell.innerText.trim());
+      return;
+    }
+
+    const dtCell = e.target.closest('#table-dt-analysis tr td:nth-child(2)');
+    if (dtCell) {
+      openDtCodeDetailPopup(dtCell.innerText.trim());
+      return;
+    }
+
+    const projCell = e.target.closest('#table-oee tr td:nth-child(3), #table-uph tr td:nth-child(3), #table-records tr td:nth-child(3)');
+    if (projCell) {
+      const projName = projCell.innerText.trim();
+      const filterProj = document.getElementById('filterProject');
+      if (projName && projName !== '-' && filterProj) {
+        filterProj.value = projName;
+        applyFilters();
+      }
+    }
+  });
+})();
+// ==================== [KẾT THÚC KHUNG JS 11B] ====================
+// ==================== [BẮT ĐẦU KHUNG JS 12A: DROPDOWN CHECKBOX SỔ XUỐNG (TICK HẾT / BỎ HẾT)] ====================
+let isOeeAllUnchecked = false;
+let isUphAllUnchecked = false;
+
+function setupDropdownWrapper(btnId, boxId) {
+  const btn = document.getElementById(btnId);
+  const box = document.getElementById(boxId);
+  if (!btn || !box) return;
+  if (!btn.parentElement.classList.contains('proc-dropdown-wrap')) {
+    const wrap = document.createElement('div');
+    wrap.className = 'proc-dropdown-wrap';
+    btn.parentNode.insertBefore(wrap, btn);
+    wrap.appendChild(btn);
+    wrap.appendChild(box);
+  }
+  box.className = 'proc-dropdown-menu';
+  box.style.display = '';
+  btn.onclick = e => {
+    e.stopPropagation();
+    document.querySelectorAll('.proc-dropdown-menu').forEach(m => { if (m !== box) m.classList.remove('open'); });
+    box.classList.toggle('open');
+  };
+}
+
+document.addEventListener('click', e => {
+  if (!e.target.closest('.proc-dropdown-wrap')) {
+    document.querySelectorAll('.proc-dropdown-menu').forEach(m => m.classList.remove('open'));
+  }
+});
+
+window.renderMultiProcCheckboxes = function(boxId, btnId, selectedSet, onChangeCallback) {
+  setupDropdownWrapper(btnId, boxId);
+  const box = document.getElementById(boxId);
+  const btn = document.getElementById(btnId);
+  if (!box || !btn) return;
+
+  const isOee = boxId === 'procOeeMultiBox';
+  const isAllUnchecked = isOee ? isOeeAllUnchecked : isUphAllUnchecked;
+  const allProcs = Array.from(new Set(adminData.map(x => String(x.Process || '').trim()).filter(Boolean)));
+  box.innerHTML = '';
+
+  const allLabel = document.createElement('label');
+  allLabel.className = 'proc-dropdown-item select-all-item';
+  const allChk = document.createElement('input');
+  allChk.type = 'checkbox';
+  allChk.checked = !isAllUnchecked && selectedSet.size === 0;
+  allChk.onchange = () => {
+    if (allChk.checked) {
+      if (isOee) isOeeAllUnchecked = false; else isUphAllUnchecked = false;
+      selectedSet.clear();
+    } else {
+      if (isOee) isOeeAllUnchecked = true; else isUphAllUnchecked = true;
+      selectedSet.clear();
+    }
+    window.renderMultiProcCheckboxes(boxId, btnId, selectedSet, onChangeCallback);
+    onChangeCallback();
+  };
+  allLabel.appendChild(allChk);
+  allLabel.appendChild(document.createTextNode('Tất cả công đoạn'));
+  box.appendChild(allLabel);
+
+  allProcs.forEach(pName => {
+    const lbl = document.createElement('label');
+    lbl.className = 'proc-dropdown-item';
+    const chk = document.createElement('input');
+    chk.type = 'checkbox';
+    chk.checked = !isAllUnchecked && (selectedSet.size === 0 || selectedSet.has(pName));
+    chk.onchange = () => {
+      if (isAllUnchecked) {
+        if (isOee) isOeeAllUnchecked = false; else isUphAllUnchecked = false;
+        if (chk.checked) selectedSet.add(pName);
+      } else if (selectedSet.size === 0) {
+        allProcs.forEach(x => selectedSet.add(x));
+        if (!chk.checked) selectedSet.delete(pName);
+      } else {
+        if (chk.checked) selectedSet.add(pName); else selectedSet.delete(pName);
+      }
+
+      if (selectedSet.size === 0) {
+        if (isOee) isOeeAllUnchecked = true; else isUphAllUnchecked = true;
+      } else if (selectedSet.size === allProcs.length) {
+        selectedSet.clear();
+        if (isOee) isOeeAllUnchecked = false; else isUphAllUnchecked = false;
+      }
+      window.renderMultiProcCheckboxes(boxId, btnId, selectedSet, onChangeCallback);
+      onChangeCallback();
+    };
+    lbl.appendChild(chk);
+    lbl.appendChild(document.createTextNode(pName));
+    box.appendChild(lbl);
+  });
+
+  if (isAllUnchecked) {
+    btn.innerText = '☐ Đã bỏ chọn (0 CĐ) ▾';
+  } else if (selectedSet.size === 0) {
+    btn.innerText = '☑️ Công đoạn (Tất cả) ▾';
+  } else {
+    btn.innerText = `☑️ Đã chọn (${selectedSet.size}/${allProcs.length} CĐ) ▾`;
+  }
 };
+
+window.getFilteredDataForProcChart = function(yearId, monthId, dateId, selectedSet) {
+  const isOee = yearId === 'procOeeYear';
+  if ((isOee && isOeeAllUnchecked) || (!isOee && isUphAllUnchecked)) return new Array();
+  const yVal = document.getElementById(yearId)?.value || 'ALL';
+  const mVal = document.getElementById(monthId)?.value || 'ALL';
+  const dVal = document.getElementById(dateId)?.value || '';
+  return rawData.filter(row => {
+    const rowDateStr = String(row.Date).substring(0, 10);
+    if (dVal && rowDateStr !== dVal) return false;
+    if (mVal !== 'ALL' && String(row.Month) !== mVal) return false;
+    if (yVal !== 'ALL' && String(row.Year) !== yVal) return false;
+    if (selectedSet.size > 0 && !selectedSet.has(row.Process)) return false;
+    return true;
+  });
+};
+
+const origDrawProc = window.drawSingleProcChart;
+window.drawSingleProcChart = function(canvasId, instRef, isOeeMode, filteredRows, selectedSet) {
+  if ((isOeeMode && isOeeAllUnchecked) || (!isOeeMode && isUphAllUnchecked)) {
+    const canvas = document.getElementById(canvasId);
+    if (!canvas || typeof Chart === 'undefined') return instRef;
+    if (instRef) instRef.destroy();
+    return new Chart(canvas, {
+      type: 'bar',
+      data: { labels: Array.of('Chưa chọn công đoạn'), datasets: Array.of({ label: 'Vui lòng tick chọn công đoạn', data: Array.of(0) }) },
+      options: { responsive: true, maintainAspectRatio: false }
+    });
+  }
+  return origDrawProc(canvasId, instRef, isOeeMode, filteredRows, selectedSet);
+};
+
+document.getElementById('btnProcOeeReset')?.addEventListener('click', () => { isOeeAllUnchecked = false; });
+document.getElementById('btnProcUphReset')?.addEventListener('click', () => { isUphAllUnchecked = false; });
 // ==================== [KẾT THÚC KHUNG JS 12A] ====================
-// ==================== [BẮT ĐẦU KHUNG JS 12B: POPUP CẢNH BÁO BẤT THƯỜNG TOÀN DÂY CHUYỀN] ====================
-window.openGlobalAnomalyModal = function(anomaliesList) {
-  const modal = document.getElementById('actionPlanModal');
-  if (!modal || !anomaliesList || anomaliesList.length === 0) return;
+// ==================== [BẮT ĐẦU KHUNG JS 12B: POPUP HÀNH ĐỘNG KHẮC PHỤC BẢNG HÀNG HƯ & DOWNTIME] ====================
+function openNgRowSolutionPopup(cleanCode) {
+  if (!cleanCode) return;
+  const info = codeNGData.find(x => String(x.Code).trim().toLowerCase() === cleanCode.toLowerCase()) || {};
+  const records = getCurrentFilteredRecords().filter(r =>
+    parseNgString(r.NgDetails).some(item => String(item.code).trim().toLowerCase() === cleanCode.toLowerCase())
+  );
 
-  document.getElementById('apModalTitle').innerText = `🚨 CẢNH BÁO BẤT THƯỜNG TOÀN DÂY CHUYỀN (${anomaliesList.length} VẤN ĐỀ)`;
-  document.getElementById('apModalSub').innerText = `Hệ thống tự động phát hiện các chỉ số vượt ngưỡng quốc tế (OEE, MTTR, Cpk, Dữ liệu nhập)`;
+  let totalQty = 0, totalCost = 0;
+  records.forEach(r => {
+    let unitPrice = toCleanNum(r.Price, 0);
+    if (unitPrice <= 0 && typeof findAdminStandard === 'function') {
+      unitPrice = toCleanNum(findAdminStandard(r.Process, r.Project || '').Price, 0);
+    }
+    parseNgString(r.NgDetails).forEach(item => {
+      if (String(item.code).trim().toLowerCase() === cleanCode.toLowerCase()) {
+        totalQty += Number(item.qty || 0);
+        totalCost += Number(item.qty || 0) * unitPrice;
+      }
+    });
+  });
 
-  const rowsHtml = anomaliesList.map(item => `
+  const formatUsd = v => '$' + Number(v || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const statsHtml = `
+    <div class="ap-stat-card"><div class="ap-stat-label">Mã Lỗi Hàng Hư</div><div class="ap-stat-val" style="color:#dc2626">${cleanCode}</div></div>
+    <div class="ap-stat-card"><div class="ap-stat-label">Tổng SL Hư / Scrap Cost</div><div class="ap-stat-val" style="color:#d97706">${totalQty.toLocaleString()} pcs (${formatUsd(totalCost)})</div></div>
+    <div class="ap-stat-card"><div class="ap-stat-label">Số Ca Phát Sinh</div><div class="ap-stat-val" style="color:#0284c7">${records.length} ca</div></div>
+    <div class="ap-stat-card"><div class="ap-stat-label">Tên Lỗi Chi Tiết</div><div class="ap-stat-val" style="font-size:14px;color:#059669">${info.Name || 'Chưa khai báo'}</div></div>
+  `;
+
+  const guideRows = `
     <tr>
-      <td><span class="badge-fail">${item.group}</span></td>
-      <td><strong>${item.target}</strong></td>
-      <td style="color:#f43f5e; font-weight:700;">${item.issue}</td>
-      <td style="color:#10b981; font-weight:700;">${item.plan}</td>
-      <td><button type="button" class="action-chip-btn" onclick="${item.jumpFn}">Truy vết ➔</button></td>
+      <td><span class="badge-fail">1. Nguyên nhân gốc</span></td>
+      <td colspan="3"><strong>${info.Cause || 'Chưa cập nhật nguyên nhân gốc trong Tab Admin — Cần kiểm tra khuôn, thông số máy & vật tư đầu vào.'}</strong></td>
+    </tr>
+    <tr>
+      <td><span class="badge-pass">2. Hành động khắc phục</span></td>
+      <td colspan="3" style="color:#047857;font-weight:700">${info.Action || 'Kiểm tra mẫu đầu ca (First Piece), hiệu chỉnh thông số chuẩn và khóa lỗi tại công đoạn phát sinh.'}</td>
+    </tr>
+  `;
+
+  const detailRows = records.slice(0, 8).map(r => {
+    const found = parseNgString(r.NgDetails).find(x => String(x.code).trim().toLowerCase() === cleanCode.toLowerCase());
+    return `
+      <tr>
+        <td><strong>${String(r.Date).substring(0, 10)} (${r.Shift})</strong></td>
+        <td>${r.Project ? r.Project + ' - ' : ''}${r.Process}</td>
+        <td style="color:#dc2626;font-weight:800">${found ? found.qty : 0} pcs</td>
+        <td>${r.NgDetails}</td>
+      </tr>
+    `;
+  }).join('');
+
+  const firstRec = records.at(0);
+  openCustomSolutionModal({
+    title: `💡 Hành Động Khắc Phục Lỗi Hàng Hư: ${cleanCode}${info.Name ? ' - ' + info.Name : ''}`,
+    subtitle: 'Chi tiết nguyên nhân gốc, hướng xử lý QC & các ca phát sinh lỗi',
+    statsHtml,
+    tableHeaders: Array.of('Mục / Ngày Ca', 'Project - Công đoạn', 'SL Hư', 'Chi tiết NG trong ca'),
+    rowsHtml: guideRows + detailRows,
+    fbProcess: firstRec ? firstRec.Process : '',
+    fbText: `Khắc phục lỗi ${cleanCode} (${info.Name || ''}) - Tổng ${totalQty} pcs (${formatUsd(totalCost)}).\n- Nguyên nhân: ${info.Cause || 'Cần kiểm tra'}\n- Hành động: ${info.Action || 'Hiệu chỉnh thông số'}`,
+    targetTab: 'admin',
+    targetProc: firstRec ? firstRec.Process : ''
+  });
+}
+
+document.addEventListener('click', function(e) {
+  const ngRow = e.target.closest('#table-ng-analysis tr');
+  if (ngRow) {
+    const codeCell = ngRow.cells.item(1);
+    if (codeCell) openNgRowSolutionPopup(codeCell.innerText.trim());
+    return;
+  }
+
+  const dtRow = e.target.closest('#table-dt-analysis tr');
+  if (dtRow && !e.target.closest('button')) {
+    const codeCell = dtRow.cells.item(1);
+    if (codeCell) {
+      const cleanDt = codeCell.innerText.trim();
+      const info = codeDTData.find(x => String(x.Code).trim().toLowerCase() === cleanDt.toLowerCase()) || {};
+      const procText = dtRow.cells.item(7)?.innerText || '';
+      const firstProc = procText.split(',').at(0)?.trim() || '';
+      openCustomSolutionModal({
+        title: `⏱️ Hành Động Khắc Phục Dừng Máy: ${cleanDt}${info.Name ? ' - ' + info.Name : ''}`,
+        subtitle: 'Quy trình xử lý sự cố TPM & giảm thời gian dừng máy (MTTR)',
+        statsHtml: `
+          <div class="ap-stat-card"><div class="ap-stat-label">Mã Dừng Máy</div><div class="ap-stat-val" style="color:#dc2626">${cleanDt}</div></div>
+          <div class="ap-stat-card"><div class="ap-stat-label">Tên Sự Cố</div><div class="ap-stat-val" style="font-size:14px;color:#0284c7">${info.Name || 'Chưa đặt tên'}</div></div>
+          <div class="ap-stat-card"><div class="ap-stat-label">Số Lần &amp; Tổng Phút</div><div class="ap-stat-val" style="color:#d97706">${dtRow.cells.item(3)?.innerText} • ${dtRow.cells.item(4)?.innerText}</div></div>
+          <div class="ap-stat-card"><div class="ap-stat-label">Công Đoạn Ảnh Hưởng</div><div class="ap-stat-val" style="font-size:13px;color:#059669">${procText}</div></div>
+        `,
+        tableHeaders: Array.of('Bước thực hiện', 'Nội dung hành động khắc phục TPM'),
+        rowsHtml: `
+          <tr><td><span class="badge-fail">1. Kiểm tra nhanh</span></td><td>Kiểm tra cảm biến, áp suất khí/thủy lực, cơ cấu kẹp và nhật ký dừng máy tại <strong>${procText}</strong>.</td></tr>
+          <tr><td><span class="badge-pass">2. Chuẩn hóa SMED</span></td><td>Chuẩn bị sẵn phụ tùng thay thế nhanh tại line và lập lịch bảo trì phòng ngừa (PM) đầu ca.</td></tr>
+        `,
+        fbProcess: firstProc,
+        fbText: `Xử lý sự cố dừng máy mã ${cleanDt} (${info.Name || ''}) - ${dtRow.cells.item(4)?.innerText}.`,
+        targetTab: 'records',
+        targetProc: firstProc
+      });
+    }
+  }
+});
+
+if (typeof updateProcOeeChartOnly === 'function') updateProcOeeChartOnly();
+if (typeof updateProcUphChartOnly === 'function') updateProcUphChartOnly();
+// ==================== [KẾT THÚC KHUNG JS 12B] ====================
+// ==================== [BẮT ĐẦU KHUNG JS 13A: BỘ LỌC PROJECT & CÔNG ĐOẠN CÓ Ô TICK CHỌN SỔ XUỐNG] ====================
+let selectedFilterProjects = new Set();
+let selectedFilterProcesses = new Set();
+let isFilterProjAllUnchecked = false;
+let isFilterProcAllUnchecked = false;
+
+function initTopBarMultiCheckDropdown(selectId, typeKey) {
+  const selEl = document.getElementById(selectId);
+  if (!selEl) return;
+
+  selEl.style.display = 'none';
+  let wrap = document.getElementById(selectId + '_multiWrap');
+  if (!wrap) {
+    wrap = document.createElement('div');
+    wrap.id = selectId + '_multiWrap';
+    wrap.className = 'proc-dropdown-wrap';
+    wrap.innerHTML = `
+      <button type="button" id="${selectId}_multiBtn" class="pill-select" style="font-weight:700;"></button>
+      <div id="${selectId}_multiMenu" class="proc-dropdown-menu"></div>
+    `;
+    selEl.parentNode.insertBefore(wrap, selEl);
+
+    const btn = document.getElementById(selectId + '_multiBtn');
+    const menu = document.getElementById(selectId + '_multiMenu');
+    btn.onclick = e => {
+      e.stopPropagation();
+      document.querySelectorAll('.proc-dropdown-menu').forEach(m => { if (m !== menu) m.classList.remove('open'); });
+      menu.classList.toggle('open');
+    };
+  }
+
+  const btn = document.getElementById(selectId + '_multiBtn');
+  const menu = document.getElementById(selectId + '_multiMenu');
+  const isProj = typeKey === 'PROJECT';
+  const selectedSet = isProj ? selectedFilterProjects : selectedFilterProcesses;
+  const isAllUnchecked = isProj ? isFilterProjAllUnchecked : isFilterProcAllUnchecked;
+
+  const allItems = Array.from(selEl.options)
+    .map(o => o.value)
+    .filter(v => v && v !== 'ALL');
+
+  menu.innerHTML = '';
+
+  // Dòng "Chọn tất cả"
+  const allLabel = document.createElement('label');
+  allLabel.className = 'proc-dropdown-item select-all-item';
+  const allChk = document.createElement('input');
+  allChk.type = 'checkbox';
+  allChk.checked = !isAllUnchecked && selectedSet.size === 0;
+  allChk.onchange = () => {
+    if (allChk.checked) {
+      if (isProj) isFilterProjAllUnchecked = false; else isFilterProcAllUnchecked = false;
+      selectedSet.clear();
+    } else {
+      if (isProj) isFilterProjAllUnchecked = true; else isFilterProcAllUnchecked = true;
+      selectedSet.clear();
+    }
+    initTopBarMultiCheckDropdown(selectId, typeKey);
+    applyFilters();
+  };
+  allLabel.appendChild(allChk);
+  allLabel.appendChild(document.createTextNode(isProj ? 'Tất cả Project' : 'Tất cả công đoạn'));
+  menu.appendChild(allLabel);
+
+  // Từng item
+  allItems.forEach(val => {
+    const lbl = document.createElement('label');
+    lbl.className = 'proc-dropdown-item';
+    const chk = document.createElement('input');
+    chk.type = 'checkbox';
+    chk.checked = !isAllUnchecked && (selectedSet.size === 0 || selectedSet.has(val));
+    chk.onchange = () => {
+      if (isAllUnchecked) {
+        if (isProj) isFilterProjAllUnchecked = false; else isFilterProcAllUnchecked = false;
+        if (chk.checked) selectedSet.add(val);
+      } else if (selectedSet.size === 0) {
+        allItems.forEach(x => selectedSet.add(x));
+        if (!chk.checked) selectedSet.delete(val);
+      } else {
+        if (chk.checked) selectedSet.add(val); else selectedSet.delete(val);
+      }
+
+      if (selectedSet.size === 0) {
+        if (isProj) isFilterProjAllUnchecked = true; else isFilterProcAllUnchecked = true;
+      } else if (selectedSet.size === allItems.length) {
+        selectedSet.clear();
+        if (isProj) isFilterProjAllUnchecked = false; else isFilterProcAllUnchecked = false;
+      }
+      initTopBarMultiCheckDropdown(selectId, typeKey);
+      applyFilters();
+    };
+    lbl.appendChild(chk);
+    lbl.appendChild(document.createTextNode(val));
+    menu.appendChild(lbl);
+  });
+
+  if (isAllUnchecked) {
+    btn.innerText = isProj ? '☐ Project (0) ▾' : '☐ Công đoạn (0) ▾';
+  } else if (selectedSet.size === 0) {
+    btn.innerText = isProj ? '☑️ Tất cả Project ▾' : '☑️ Tất cả công đoạn ▾';
+  } else {
+    btn.innerText = isProj ? `☑️ Project (${selectedSet.size}/${allItems.length}) ▾` : `☑️ Công đoạn (${selectedSet.size}/${allItems.length}) ▾`;
+  }
+}
+
+// Ghi đè populateDropdowns & applyFilters để hỗ trợ chọn nhiều Project / Công đoạn cùng lúc
+const prevPopulate = window.populateDropdowns;
+window.populateDropdowns = function() {
+  if (typeof prevPopulate === 'function') prevPopulate();
+  initTopBarMultiCheckDropdown('filterProject', 'PROJECT');
+  initTopBarMultiCheckDropdown('filterProcess', 'PROCESS');
+};
+
+window.applyFilters = function() {
+  if (isFilterProjAllUnchecked || isFilterProcAllUnchecked) {
+    renderDashboards([]);
+    renderRecordsTable([]);
+    if (typeof analyzeDeepDowntimeAndNg === 'function') analyzeDeepDowntimeAndNg([]);
+    if (typeof updateProcOeeChartOnly === 'function') updateProcOeeChartOnly();
+    if (typeof updateProcUphChartOnly === 'function') updateProcUphChartOnly();
+    return;
+  }
+
+  const fDate = document.getElementById('filterDate')?.value || '';
+  const fMonth = document.getElementById('filterMonth')?.value || 'ALL';
+  const fYear = document.getElementById('filterYear')?.value || 'ALL';
+  const fShift = document.getElementById('filterShift')?.value || 'ALL';
+  const searchKw = (document.getElementById('searchRecordText')?.value || '').trim().toLowerCase();
+
+  const filtered = rawData.filter(row => {
+    const rowDateStr = String(row.Date).substring(0, 10);
+    const rowProj = String(row.Project || '').trim();
+    const rowProc = String(row.Process || '').trim();
+    if (selectedFilterProjects.size > 0 && !selectedFilterProjects.has(rowProj)) return false;
+    if (selectedFilterProcesses.size > 0 && !selectedFilterProcesses.has(rowProc)) return false;
+    if (fShift !== 'ALL' && row.Shift !== fShift) return false;
+    if (fDate && rowDateStr !== fDate) return false;
+    if (fMonth !== 'ALL' && String(row.Month) !== fMonth) return false;
+    if (fYear !== 'ALL' && String(row.Year) !== fYear) return false;
+    if (searchKw) {
+      const fullStr = `${rowProj} ${rowProc} ${row.NgDetails || ''} ${row.DtDetails || ''} ${row.PlanDtDetails || ''}`.toLowerCase();
+      if (!fullStr.includes(searchKw)) return false;
+    }
+    return true;
+  });
+
+  renderDashboards(filtered);
+  renderRecordsTable(filtered);
+  if (typeof analyzeDeepDowntimeAndNg === 'function') analyzeDeepDowntimeAndNg(filtered);
+  if (typeof updateProcOeeChartOnly === 'function') updateProcOeeChartOnly();
+  if (typeof updateProcUphChartOnly === 'function') updateProcUphChartOnly();
+};
+
+document.getElementById('btnResetFilter')?.addEventListener('click', () => {
+  selectedFilterProjects.clear();
+  selectedFilterProcesses.clear();
+  isFilterProjAllUnchecked = false;
+  isFilterProcAllUnchecked = false;
+  initTopBarMultiCheckDropdown('filterProject', 'PROJECT');
+  initTopBarMultiCheckDropdown('filterProcess', 'PROCESS');
+});
+// ==================== [KẾT THÚC KHUNG JS 13A] ====================
+// ==================== [BẮT ĐẦU KHUNG JS 13B: ACTION, PIC, DATE & NHẬT KÝ TRUY VẾT TRONG POPUP] ====================
+var ACTION_LOG_STORAGE_KEY = "oee_capa_action_logs_v1";
+
+function getActionLogs() {
+  try {
+    return JSON.parse(localStorage.getItem(ACTION_LOG_STORAGE_KEY) || "[]");
+  } catch (e) {
+    return [];
+  }
+}
+
+function saveActionLogEntry(entry) {
+  const logs = getActionLogs();
+  logs.unshift(entry);
+  try { localStorage.setItem(ACTION_LOG_STORAGE_KEY, JSON.stringify(logs)); } catch (e) {}
+
+  // Đồng thời gửi lên Google Sheet (Tab Phản Hồi) để lưu vĩnh viễn trên Cloud
+  if (typeof API_URL !== "undefined" && API_URL) {
+    const fbPayload = {
+      Timestamp: entry.createdAt,
+      Process: entry.process || 'Chung',
+      Sender: `${entry.pic} (Hạn: ${entry.dueDate})`,
+      Category: `CAPA [${entry.issueCode}]`,
+      Content: `[Vấn đề: ${entry.issueTitle}] ➔ Hành động: ${entry.actionText} | PIC: ${entry.pic} | Ngày thực hiện: ${entry.dueDate}`
+    };
+    const formBody = new URLSearchParams();
+    formBody.append('payload', JSON.stringify({ action: 'saveFeedback', data: fbPayload }));
+    fetch(API_URL, { method: 'POST', mode: 'no-cors', body: formBody }).catch(() => {});
+  }
+}
+
+function renderActionLogHistoryHtml(filterCode = '') {
+  const allLogs = getActionLogs();
+  const matched = filterCode
+    ? allLogs.filter(x => String(x.issueCode || '').toLowerCase().includes(filterCode.toLowerCase()) || String(x.issueTitle || '').toLowerCase().includes(filterCode.toLowerCase()))
+    : allLogs;
+
+  if (matched.length === 0) {
+    return `<tr><td colspan="5" style="text-align:center; color:var(--text-sub); font-style:italic;">Chưa có lịch sử hành động nào được lưu cho mục này.</td></tr>`;
+  }
+
+  return matched.map((item, idx) => `
+    <tr>
+      <td><span class="badge-pass">${item.createdAt}</span></td>
+      <td><strong>${item.issueCode || '-'}</strong><br><span style="font-size:11.5px; color:var(--text-sub);">${item.process || ''}</span></td>
+      <td style="font-weight:700; color:#047857;">${item.actionText}</td>
+      <td><strong>${item.pic}</strong></td>
+      <td><span style="color:#0284c7; font-weight:700;">${item.dueDate}</span></td>
     </tr>
   `).join('');
+}
 
-  document.getElementById('apModalBody').innerHTML = `
-    <div class="table-responsive">
+function injectCapaFormIntoModal(issueCode, issueTitle, defaultProcess) {
+  const bodyEl = document.getElementById('apModalBody');
+  if (!bodyEl) return;
+
+  const oldBox = document.getElementById('apCapaSectionBox');
+  if (oldBox) oldBox.remove();
+
+  const todayStr = new Date().toISOString().substring(0, 10);
+  const capaDiv = document.createElement('div');
+  capaDiv.id = 'apCapaSectionBox';
+  capaDiv.style.cssText = 'margin-top:18px; padding-top:16px; border-top:1.5px dashed var(--glass-border);';
+  capaDiv.innerHTML = `
+    <div class="ap-section-title">✍️ GHI NHẬN HÀNH ĐỘNG KHẮC PHỤC (ACTION • PIC • DATE) &amp; TRUY VẾT LỊCH SỬ</div>
+    <div class="form-row-3" style="grid-template-columns: 2fr 1fr 1fr auto; gap:10px; align-items:end; margin-bottom:14px;">
+      <div class="form-group" style="margin:0;">
+        <label>Hành động khắc phục (Action)</label>
+        <input type="text" id="capaActionInput" placeholder="VD: Thay lưỡi dao mới, chỉnh lại nhiệt độ hàn..." class="modern-input bold-input">
+      </div>
+      <div class="form-group" style="margin:0;">
+        <label>Người phụ trách (PIC)</label>
+        <input type="text" id="capaPicInput" placeholder="Tên / Mã NV" class="modern-input bold-input">
+      </div>
+      <div class="form-group" style="margin:0;">
+        <label>Ngày thực hiện (Date)</label>
+        <input type="date" id="capaDateInput" value="${todayStr}" class="modern-input bold-input">
+      </div>
+      <button type="button" id="btnSaveCapaLog" class="primary-neon-btn" style="height:38px;">💾 Lưu Nhật Ký</button>
+    </div>
+
+    <div class="ap-section-title" style="margin-top:10px;">📜 NHẬT KÝ TRUY VẾT CÁC HÀNH ĐỘNG ĐÃ THỰC HIỆN</div>
+    <div class="table-responsive" style="max-height:210px; overflow-y:auto;">
       <table class="modern-table">
         <thead>
           <tr>
-            <th>Phân Hệ</th>
-            <th>Đối Tượng / Mã</th>
-            <th>Vấn Đề Bất Thường</th>
-            <th>Kế Hoạch Hành Động</th>
-            <th>Liên Kết</th>
+            <th style="width:135px;">Thời gian lưu</th>
+            <th style="width:130px;">Mã / Công đoạn</th>
+            <th>Hành động (Action)</th>
+            <th style="width:120px;">PIC</th>
+            <th style="width:110px;">Ngày (Date)</th>
           </tr>
         </thead>
-        <tbody>${rowsHtml}</tbody>
+        <tbody id="capaHistoryTbody">${renderActionLogHistoryHtml(issueCode)}</tbody>
       </table>
-    </div>`;
+    </div>
+  `;
 
-  document.getElementById('btnCloseApModal').onclick = () => { modal.style.display = 'none'; };
-  modal.onclick = e => { if (e.target === modal) modal.style.display = 'none'; };
-  document.getElementById('btnApSendFeedback').onclick = () => {
-    modal.style.display = 'none';
-    const summary = anomaliesList.map((x, i) => `${i + 1}. [${x.group}] ${x.target}: ${x.issue} -> ${x.plan}`).join('\n');
-    navigateToAction('feedback', '', `BÁO CÁO TỔNG HỢP CÁC VẤN ĐỀ BẤT THƯỜNG:\n${summary}`);
+  bodyEl.appendChild(capaDiv);
+
+  document.getElementById('btnSaveCapaLog').onclick = () => {
+    const actVal = (document.getElementById('capaActionInput')?.value || '').trim();
+    const picVal = (document.getElementById('capaPicInput')?.value || '').trim();
+    const dateVal = document.getElementById('capaDateInput')?.value || todayStr;
+
+    if (!actVal || !picVal) {
+      return alert("⚠️ Vui lòng nhập đầy đủ Nội dung Action và Người phụ trách (PIC)!");
+    }
+
+    const entry = {
+      createdAt: new Date().toLocaleString('vi-VN'),
+      issueCode: issueCode || 'CHUNG',
+      issueTitle: issueTitle || '',
+      process: defaultProcess || '',
+      actionText: actVal,
+      pic: picVal,
+      dueDate: dateVal
+    };
+
+    saveActionLogEntry(entry);
+    document.getElementById('capaActionInput').value = '';
+    document.getElementById('capaHistoryTbody').innerHTML = renderActionLogHistoryHtml(issueCode);
+    alert("✅ Đã lưu hành động vào Nhật Ký Truy Vết & đồng bộ lên Google Sheet!");
   };
-  document.getElementById('btnApViewRecords').onclick = () => {
-    modal.style.display = 'none';
-    navigateToAction('records', '');
-  };
-  modal.style.display = 'flex';
+}
+
+// Tự động gắn Form Action/PIC/Date vào MỌI Popup (Popup OEE/UPH và Popup Hàng Hư/Downtime/KPI)
+const origOpenActionModal = window.openActionPlanModal;
+window.openActionPlanModal = function(r) {
+  if (typeof origOpenActionModal === 'function') origOpenActionModal(r);
+  injectCapaFormIntoModal(`${r.Process} (${r.Shift})`, `OEE ${r.OEE}%`, r.Process);
 };
-// ==================== [KẾT THÚC KHUNG JS 12B] ====================
-// ==================== [BẮT ĐẦU KHUNG JS 12C: LIÊN KẾT SỰ KIỆN & HUY HIỆU MENU] ====================
-(function bindCrossEventLinks() {
-  const prevAnalyze = window.analyzeDeepDowntimeAndNg;
-  window.analyzeDeepDowntimeAndNg = function(data) {
-    if (typeof prevAnalyze === 'function') prevAnalyze(data);
 
-    const globalAnomalies = new Array();
-    let dtAlertCount = 0;
-    let ngAlertCount = 0;
+const origOpenCustomModal = window.openCustomSolutionModal;
+window.openCustomSolutionModal = function(cfg) {
+  if (typeof origOpenCustomModal === 'function') origOpenCustomModal(cfg);
+  const codeMatch = String(cfg.title || '').match(/:\s*([^\s-]+)/);
+  const extractedCode = codeMatch ? codeMatch.at(1) : 'CAPA';
+  injectCapaFormIntoModal(extractedCode, cfg.title, cfg.fbProcess || '');
+};
 
-    // 1. Gắn link tương tác cho bảng Downtime
-    const dtTbody = document.getElementById('table-dt-analysis');
-    if (dtTbody) {
-      Array.from(dtTbody.rows).forEach(row => {
-        const code = row.cells.item(1)?.innerText.trim() || '';
-        const name = row.cells.item(2)?.innerText.trim() || '';
-        const countNum = parseInt(row.cells.item(3)?.innerText) || 0;
-        const minsNum = parseInt((row.cells.item(4)?.innerText || '').replace(/[^\d]/g, '')) || 0;
-        const mttrNum = parseFloat(row.cells.item(5)?.innerText) || 0;
-        const procsTxt = row.cells.item(8)?.innerText.trim() || '';
-        const firstProc = procsTxt.split(',').at(0)?.trim() || '';
-        const statsObj = { count: countNum, mins: minsNum, mttr: mttrNum, procs: new Set(procsTxt.split(',').map(s => s.trim()).filter(Boolean)) };
-
-        const codeCell = row.cells.item(1);
-        if (codeCell) {
-          codeCell.style.cursor = 'pointer';
-          codeCell.onclick = () => openDtSolutionModal(code, statsObj);
-        }
-        const countCell = row.cells.item(3);
-        if (countCell) {
-          countCell.classList.add('clickable-link');
-          countCell.title = 'Bấm để xem các ca bị dừng máy này';
-          countCell.onclick = () => {
-            if (document.getElementById('searchRecordText')) document.getElementById('searchRecordText').value = code;
-            navigateToAction('records', firstProc);
-          };
-        }
-        const procCell = row.cells.item(8);
-        if (procCell && firstProc) {
-          procCell.classList.add('clickable-link');
-          procCell.onclick = () => navigateToAction('oee', firstProc);
-        }
-
-        if (mttrNum > 30 || countNum >= 3) {
-          dtAlertCount++;
-          globalAnomalies.push({
-            group: '⏱️ Downtime',
-            target: `${code} (${name})`,
-            issue: mttrNum > 30 ? `MTTR cao (${mttrNum}p/lần)` : `Lặp lại ${countNum} lần`,
-            plan: 'Kiểm tra cụm chi tiết gây lỗi, chuẩn hóa thao tác sửa & dự phòng vật tư',
-            jumpFn: `document.getElementById('actionPlanModal').style.display='none'; navigateToAction('downtime', '${firstProc}');`
-          });
-        }
-      });
-    }
-
-    // 2. Gắn link tương tác cho bảng Hàng Hư (NG)
-    const ngTbody = document.getElementById('table-ng-analysis');
-    if (ngTbody) {
-      Array.from(ngTbody.rows).forEach(row => {
-        const code = row.cells.item(1)?.innerText.trim() || '';
-        const name = row.cells.item(2)?.innerText.trim() || '';
-        const countNum = parseInt(row.cells.item(3)?.innerText) || 0;
-        const cpkNum = parseFloat(row.cells.item(5)?.innerText);
-        const shareNum = parseFloat(row.cells.item(6)?.innerText) || 0;
-        const procsTxt = row.cells.item(8)?.innerText.trim() || '';
-        const firstProc = procsTxt.split(',').at(0)?.trim() || '';
-
-        const countCell = row.cells.item(3);
-        if (countCell) {
-          countCell.classList.add('clickable-link');
-          countCell.title = 'Bấm để xem các ca phát sinh lỗi NG này';
-          countCell.onclick = () => {
-            if (document.getElementById('searchRecordText')) document.getElementById('searchRecordText').value = code;
-            navigateToAction('records', firstProc);
-          };
-        }
-        const procCell = row.cells.item(8);
-        if (procCell && firstProc) {
-          procCell.classList.add('clickable-link');
-          procCell.onclick = () => navigateToAction('oee', firstProc);
-        }
-
-        if ((!isNaN(cpkNum) && cpkNum < 1.0) || shareNum >= 30) {
-          ngAlertCount++;
-          const foundNg = codeNGData.find(x => x.Code === code);
-          const customFix = (foundNg && foundNg.Action) ? foundNg.Action : 'Siết kiểm tra mẫu đầu ca & hiệu chỉnh thông số máy';
-          globalAnomalies.push({
-            group: '⚠️ Hàng Hư',
-            target: `${code} (${name})`,
-            issue: (!isNaN(cpkNum) && cpkNum < 1.0) ? `Cpk = ${cpkNum.toFixed(2)} (< 1.00)` : `Chiếm ${shareNum}% tổng lỗi`,
-            plan: customFix,
-            jumpFn: `document.getElementById('actionPlanModal').style.display='none'; navigateToAction('ng', '${firstProc}');`
-          });
-        }
-      });
-    }
-
-    // 3. Quét thêm các ca có OEE quá thấp (< 65%)
-    data.forEach(r => {
-      if (Number(r.OEE) > 0 && Number(r.OEE) < 65) {
-        globalAnomalies.push({
-          group: '📊 OEE Thấp',
-          target: `${String(r.Date).substring(0, 10)} (${r.Shift} - ${r.Process})`,
-          issue: `OEE chỉ đạt ${r.OEE}% (< 65%)`,
-          plan: 'Xem phân tích tổn thất A/P/Q Loss và điều phối kỹ thuật hỗ trợ ca',
-          jumpFn: `document.getElementById('actionPlanModal').style.display='none'; navigateToAction('oee', '${r.Process}');`
-        });
-      }
-    });
-
-    // 4. Cập nhật huy hiệu số đếm cảnh báo & nút Chuông Cảnh Báo trên Menu
-    const btnDt = document.getElementById('btn-downtime');
-    const btnNg = document.getElementById('btn-ng');
-    if (btnDt) {
-      btnDt.innerHTML = dtAlertCount > 0
-        ? `⏱️ Downtime <span style="background:#f43f5e; color:#fff; padding:1px 7px; border-radius:999px; font-size:11px; margin-left:4px;">${dtAlertCount}</span>`
-        : '⏱️ Downtime';
-    }
-    if (btnNg) {
-      btnNg.innerHTML = ngAlertCount > 0
-        ? `⚠️ Hàng Hư <span style="background:#f43f5e; color:#fff; padding:1px 7px; border-radius:999px; font-size:11px; margin-left:4px;">${ngAlertCount}</span>`
-        : '⚠️ Hàng Hư';
-    }
-
-    const navBar = document.querySelector('.pill-nav');
-    if (navBar) {
-      let bellBtn = document.getElementById('btnGlobalAnomalyBell');
-      if (globalAnomalies.length > 0) {
-        if (!bellBtn) {
-          bellBtn = document.createElement('button');
-          bellBtn.type = 'button';
-          bellBtn.id = 'btnGlobalAnomalyBell';
-          bellBtn.className = 'pill-btn neon-blink-red';
-          bellBtn.style.cssText = 'background:rgba(244,63,94,0.18); color:#f43f5e; border-color:#f43f5e;';
-          navBar.appendChild(bellBtn);
-        }
-        bellBtn.innerHTML = `🚨 Cảnh Báo (${globalAnomalies.length})`;
-        bellBtn.onclick = () => openGlobalAnomalyModal(globalAnomalies);
-
-        if (!hasAutoShownAnomalyModal && data.length > 0) {
-          hasAutoShownAnomalyModal = true;
-          setTimeout(() => openGlobalAnomalyModal(globalAnomalies), 600);
-        }
-      } else if (bellBtn) {
-        bellBtn.remove();
-      }
-    }
-  };
-})();
-// ==================== [KẾT THÚC KHUNG JS 12C] ====================
-// ==================== [BẮT ĐẦU KHUNG JS BỔ SUNG: NÂNG CẤP ĐỒNG BỘ 4 THẺ KPI DOWNTIME] ====================
-(function upgradeAllFourDowntimeCards() {
-  function setCardBottomBadge(valElId, badgeId, badgeClass, text) {
-    const valEl = document.getElementById(valElId);
-    if (!valEl || !valEl.parentElement) return;
-    let badge = document.getElementById(badgeId);
-    if (!badge) {
-      badge = document.createElement('span');
-      badge.id = badgeId;
-      badge.className = `loss-badge ${badgeClass}`;
-      valEl.parentElement.appendChild(badge);
-    }
-    badge.className = `loss-badge ${badgeClass}`;
-    badge.innerText = text;
-  }
-
-  const prevAnalyze = window.analyzeDeepDowntimeAndNg;
-  window.analyzeDeepDowntimeAndNg = function(data) {
-    if (typeof prevAnalyze === 'function') prevAnalyze(data);
-
-    let totalPlanMin = 0;
-    let totalDownMin = 0;
-    let maxSingleDown = 0;
-
-    (data || []).forEach(r => {
-      const p = Number(r.PlanTime_Min || 0);
-      const d = Number(r.DownTime_Min || 0);
-      totalPlanMin += p;
-      totalDownMin += d;
-      if (d > maxSingleDown) maxSingleDown = d;
-    });
-    const totalRunMin = Math.max(0, totalPlanMin - totalDownMin);
-
-    // 1. Thẻ 1: Tổng Dừng Ngoài Kế Hoạch (Plan + Chạy máy)
-    const countEl = document.getElementById('dt-kpi-count');
-    if (countEl) {
-      const matchEvents = countEl.innerText.match(/^(\d+\s*lần\s*dừng)/i);
-      const eventStr = matchEvents ? matchEvents[1] : countEl.innerText.split('(')[0].trim();
-      countEl.innerText = `${eventStr} • Plan: ${totalPlanMin.toLocaleString()}p`;
-      setCardBottomBadge('dt-kpi-total', 'dt-kpi-run-badge', 'loss-cyan', `Chạy máy: ${totalRunMin.toLocaleString()}p (${(totalRunMin / 60).toFixed(1)}h)`);
-    }
-
-    // 2. Thẻ 2: MTTR (Chuẩn TPM & Ca dừng dài nhất)
-    const mttrVal = parseFloat(document.getElementById('dt-kpi-plan')?.innerText) || 0;
-    const mttrBadgeClass = mttrVal > 30 ? 'loss-sky' : (mttrVal > 15 ? 'loss-ocean' : 'loss-cyan');
-    setCardBottomBadge('dt-kpi-plan', 'dt-kpi-mttr-badge', mttrBadgeClass, `Chuẩn < 15p • Dài nhất: ${maxSingleDown}p`);
-
-    // 3. Thẻ 3: Top 1 Mã Dừng Máy (Số lần lặp + Công đoạn + Click mở Popup xử lý)
-    const topCodeTxt = (document.getElementById('dt-kpi-top-code')?.innerText || '').split('(')[0].trim();
-    const dtFirstRow = document.getElementById('table-dt-analysis')?.rows.item(0);
-    if (dtFirstRow && topCodeTxt && topCodeTxt !== '-') {
-      const topCount = parseInt(dtFirstRow.cells.item(3)?.innerText) || 1;
-      const topMins = parseInt((dtFirstRow.cells.item(4)?.innerText || '').replace(/[^\d]/g, '')) || 0;
-      const topMttr = parseFloat(dtFirstRow.cells.item(5)?.innerText) || 0;
-      const topProcs = dtFirstRow.cells.item(8)?.innerText.trim() || '';
-      setCardBottomBadge('dt-kpi-top-code', 'dt-kpi-top-badge', 'loss-navy', `${topCount} lần • ${topProcs}`);
-
-      const topCard = document.getElementById('dt-kpi-top-code')?.closest('.kpi-subcard');
-      if (topCard) {
-        topCard.style.cursor = 'pointer';
-        topCard.title = 'Bấm để xem kế hoạch khắc phục mã dừng máy này';
-        topCard.onclick = () => {
-          if (typeof window.openDtSolutionModal === 'function') {
-            window.openDtSolutionModal(topCodeTxt, { count: topCount, mins: topMins, mttr: topMttr, procs: new Set(topProcs.split(',').map(s => s.trim())) });
-          }
-        };
-      }
-    } else {
-      setCardBottomBadge('dt-kpi-top-code', 'dt-kpi-top-badge', 'loss-cyan', 'Vận hành ổn định');
-    }
-
-    // 4. Thẻ 4: MTBF (Tách Ai xuống nhãn dưới để hết bị cắt chữ ...)
-    const mtbfSubEl = document.getElementById('dt-kpi-mtbf-sub');
-    if (mtbfSubEl) {
-      const parts = mtbfSubEl.innerText.split('|');
-      const statusOnly = parts.at(0).trim();
-      const aiText = parts.at(1) ? parts.at(1).trim() : 'Ai: 100%';
-      mtbfSubEl.innerText = statusOnly;
-      setCardBottomBadge('dt-kpi-avg', 'dt-kpi-mtbf-badge', 'loss-cyan', `Sẵn sàng nội tại (${aiText})`);
-    }
-  };
-})();
-// ==================== [KẾT THÚC KHUNG JS BỔ SUNG] ====================
-// ==================== [BẮT ĐẦU KHUNG JS 13A: TRA CỨU PROJECT, PRICE ($) & BẢNG ADMIN] ====================
-(function initProjectAndPriceModule() {
-  window.lookupProcessProjectSpec = function(procName, projName) {
-    const pNorm = String(procName || '').trim().toLowerCase();
-    const jNorm = String(projName || '').trim().toLowerCase();
-    let match = adminData.find(x =>
-      String(x.Process || '').trim().toLowerCase() === pNorm &&
-      String(x.Project || '').trim().toLowerCase() === jNorm
-    );
-    if (!match) {
-      match = adminData.find(x => String(x.Process || '').trim().toLowerCase() === pNorm);
-    }
-    const spec = match || { Process: procName, Project: projName, CycleTime_Sec: 10, Price: 0, TargetOEE: 85 };
-    const ct = Number(spec.CycleTime_Sec || 10);
-    return {
-      ...spec,
-      CycleTime_Sec: ct,
-      TargetUPH: ct > 0 ? +(3600 / ct).toFixed(1) : 0,
-      Price: Number(spec.Price || 0)
-    };
-  };
-
-  function injectProjectSelectors() {
-    const inpProc = document.getElementById('inpProcess');
-    if (inpProc && !document.getElementById('inpProject')) {
-      const grp = document.createElement('div');
-      grp.className = 'form-group';
-      grp.innerHTML = `<label>Project (Dự án)</label><select id="inpProject" class="modern-input bold-input"></select>`;
-      inpProc.closest('.form-group')?.after(grp);
-
-      inpProc.addEventListener('change', () => syncProjectOptionsForInput(inpProc.value));
-      document.getElementById('inpProject')?.addEventListener('change', updateLiveSpecPreview);
-    }
-
-    const filterProc = document.getElementById('filterProcess');
-    if (filterProc && !document.getElementById('filterProject')) {
-      const sel = document.createElement('select');
-      sel.id = 'filterProject';
-      sel.className = 'pill-select';
-      sel.innerHTML = '<option value="ALL">Tất cả Project</option>';
-      sel.addEventListener('change', applyFilters);
-      filterProc.after(sel);
-    }
-  }
-
-  function updateLiveSpecPreview() {
-    const proc = document.getElementById('inpProcess')?.value || '';
-    const proj = document.getElementById('inpProject')?.value || '';
-    const spec = window.lookupProcessProjectSpec(proc, proj);
-    let badge = document.getElementById('liveSpecPreviewBadge');
-    const projSel = document.getElementById('inpProject');
-    if (projSel && !badge) {
-      badge = document.createElement('span');
-      badge.id = 'liveSpecPreviewBadge';
-      badge.style.cssText = 'font-size:11.5px; font-weight:700; color:#10b981; margin-top:2px;';
-      projSel.parentElement.appendChild(badge);
-    }
-    if (badge) {
-      badge.innerText = `C/T: ${spec.CycleTime_Sec}s | UPH chuẩn: ${spec.TargetUPH} | Giá: $${spec.Price.toFixed(2)}`;
-    }
-  }
-
-  function syncProjectOptionsForInput(selectedProc) {
-    const inpProj = document.getElementById('inpProject');
-    if (!inpProj) return;
-    const curVal = inpProj.value;
-    const matchedProjects = Array.from(new Set(
-      adminData
-        .filter(x => String(x.Process || '').trim().toLowerCase() === String(selectedProc || '').trim().toLowerCase())
-        .map(x => String(x.Project || '').trim())
-        .filter(Boolean)
-    ));
-    inpProj.innerHTML = matchedProjects.length > 0
-      ? matchedProjects.map(p => `<option value="${p}">${p}</option>`).join('')
-      : '<option value="">-- Mặc định --</option>';
-    if (curVal && matchedProjects.includes(curVal)) inpProj.value = curVal;
-    updateLiveSpecPreview();
-  }
-
-  window.populateDropdowns = function() {
-    injectProjectSelectors();
-    if (!Array.isArray(adminData)) adminData = new Array();
-
-    const uniqueProcs = Array.from(new Set(adminData.map(x => String(x.Process || '').trim()).filter(Boolean)));
-    const uniqueProjs = Array.from(new Set(adminData.map(x => String(x.Project || '').trim()).filter(Boolean)));
-
-    const filterProc = document.getElementById('filterProcess');
-    const filterProj = document.getElementById('filterProject');
-    const inpProc = document.getElementById('inpProcess');
-    const fbProc = document.getElementById('fbProcess');
-
-    if (filterProc) {
-      const cur = filterProc.value;
-      filterProc.innerHTML = '<option value="ALL">Tất cả công đoạn</option>' + uniqueProcs.map(p => `<option value="${p}">${p}</option>`).join('');
-      if (cur) filterProc.value = cur;
-    }
-    if (filterProj) {
-      const cur = filterProj.value;
-      filterProj.innerHTML = '<option value="ALL">Tất cả Project</option>' + uniqueProjs.map(p => `<option value="${p}">${p}</option>`).join('');
-      if (cur) filterProj.value = cur;
-    }
-    if (inpProc) {
-      const cur = inpProc.value;
-      inpProc.innerHTML = uniqueProcs.map(p => `<option value="${p}">${p}</option>`).join('');
-      if (cur && uniqueProcs.includes(cur)) inpProc.value = cur;
-      syncProjectOptionsForInput(inpProc.value);
-    }
-    if (fbProc) {
-      const cur = fbProc.value;
-      fbProc.innerHTML = uniqueProcs.map(p => `<option value="${p}">${p}</option>`).join('');
-      if (cur && uniqueProcs.includes(cur)) fbProc.value = cur;
-    }
-  };
-
-  const origRenderAdmin = window.renderAllAdminTables;
-  window.renderAllAdminTables = function() {
-    if (typeof origRenderAdmin === 'function') origRenderAdmin();
-    const tbProc = document.getElementById('table-admin');
-    if (!tbProc) return;
-    tbProc.innerHTML = '';
-    adminData.forEach((item, idx) => {
-      const ct = Number(item.CycleTime_Sec || 0);
-      const autoUph = ct > 0 ? +(3600 / ct).toFixed(1) : 0;
-      const tr = tbProc.insertRow();
-      tr.insertCell().innerHTML = `<input type="text" value="${item.Process || ''}" class="modern-input ed-p" style="font-weight:700">`;
-      tr.insertCell().innerHTML = `<input type="text" value="${item.Project || ''}" placeholder="VD: Lumbar" class="modern-input ed-proj" style="font-weight:700; color:#3cd6d6;">`;
-      tr.insertCell().innerHTML = `<input type="number" step="0.1" value="${ct}" class="modern-input ed-c">`;
-      tr.insertCell().innerHTML = `<input type="number" step="0.01" value="${item.Price || 0}" placeholder="0.00" class="modern-input ed-price" style="font-weight:700; color:#10b981;">`;
-      tr.insertCell().innerHTML = `<span class="badge-pass ed-uph-auto">${autoUph}</span>`;
-      tr.insertCell().innerHTML = `<input type="number" value="${item.TargetOEE || 85}" class="modern-input ed-o">`;
-      tr.insertCell().innerHTML = `<button type="button" class="del-btn">Xóa</button>`;
-
-      tr.querySelector('.ed-p').onchange = e => { isEditingAdmin = true; adminData.at(idx).Process = e.target.value.trim(); populateDropdowns(); };
-      tr.querySelector('.ed-proj').onchange = e => { isEditingAdmin = true; adminData.at(idx).Project = e.target.value.trim(); populateDropdowns(); };
-      tr.querySelector('.ed-c').onchange = e => {
-        isEditingAdmin = true;
-        const newCt = Number(e.target.value);
-        adminData.at(idx).CycleTime_Sec = newCt;
-        adminData.at(idx).TargetUPH = newCt > 0 ? +(3600 / newCt).toFixed(1) : 0;
-        tr.querySelector('.ed-uph-auto').innerText = adminData.at(idx).TargetUPH;
-      };
-      tr.querySelector('.ed-price').onchange = e => { isEditingAdmin = true; adminData.at(idx).Price = Number(e.target.value); };
-      tr.querySelector('.ed-o').onchange = e => { isEditingAdmin = true; adminData.at(idx).TargetOEE = Number(e.target.value); };
-      tr.querySelector('.del-btn').onclick = () => { isEditingAdmin = true; adminData.splice(idx, 1); renderAllAdminTables(); populateDropdowns(); };
-    });
-  };
-// ==================== [KẾT THÚC KHUNG JS 13A] ====================
-
-// ==================== [BẮT ĐẦU KHUNG JS 13B: EXCEL 4 CỘT & NÚT XÓA TOÀN BỘ DỮ LIỆU CŨ] ====================
-  document.addEventListener('DOMContentLoaded', () => {
-    injectProjectSelectors();
-
-    // 1. Nút + Thêm Công đoạn | Project | CT | Price ($)
-    const oldAddBtn = document.getElementById('btnAddAdmin');
-    if (oldAddBtn) {
-      const newAddBtn = oldAddBtn.cloneNode(true);
-      oldAddBtn.parentNode.replaceChild(newAddBtn, oldAddBtn);
-      newAddBtn.addEventListener('click', () => {
-        const proc = document.getElementById('admProcess')?.value.trim() || '';
-        const proj = document.getElementById('admProject')?.value.trim() || '';
-        const cyc = Number(document.getElementById('admCycle')?.value || 0);
-        const price = Number(document.getElementById('admPrice')?.value || 0);
-        if (!proc || cyc <= 0) return alert("Nhập đủ Tên công đoạn và Cycle time!");
-
-        isEditingAdmin = true;
-        const autoUph = +(3600 / cyc).toFixed(1);
-        const idx = adminData.findIndex(x => x.Process.toLowerCase() === proc.toLowerCase() && (x.Project || '').toLowerCase() === proj.toLowerCase());
-        const rec = { Process: proc, Project: proj, CycleTime_Sec: cyc, TargetUPH: autoUph, Price: price, TargetOEE: 85 };
-        if (idx > -1) adminData.splice(idx, 1, rec); else adminData.push(rec);
-
-        renderAllAdminTables();
-        populateDropdowns();
-        Array.of('admProcess', 'admProject', 'admCycle', 'admPrice').forEach(id => { if (document.getElementById(id)) document.getElementById(id).value = ''; });
-      });
-    }
-
-    // 2. Nạp Excel 4 cột: Cột A (Công đoạn) | Cột B (Project) | Cột C (Cycle Time) | Cột D (Price $)
-    const oldExcelInp = document.getElementById('excelProcInput');
-    if (oldExcelInp) {
-      const newExcelInp = oldExcelInp.cloneNode(true);
-      oldExcelInp.parentNode.replaceChild(newExcelInp, oldExcelInp);
-      newExcelInp.addEventListener('change', function(e) {
-        const file = e.target.files.item(0); if (!file) return;
-        isEditingAdmin = true;
-        const reader = new FileReader();
-        reader.onload = evt => {
-          if (typeof XLSX !== 'undefined') {
-            const wb = XLSX.read(new Uint8Array(evt.target.result), { type: 'array' });
-            const rows = XLSX.utils.sheet_to_json(Object.values(wb.Sheets).at(0), { header: 1, defval: '' });
-            let count = 0;
-            rows.forEach(r => {
-              const p = String(r.at(0) || '').trim();
-              const proj = String(r.at(1) || '').trim();
-              const cyc = Number(r.at(2));
-              const price = Number(String(r.at(3) || '0').replace(/[^0-9.-]/g, ''));
-              if (!p || p.toLowerCase().includes('công đoạn') || isNaN(cyc) || cyc <= 0) return;
-
-              const autoUph = +(3600 / cyc).toFixed(1);
-              const rec = { Process: p, Project: proj, CycleTime_Sec: cyc, TargetUPH: autoUph, Price: isNaN(price) ? 0 : price, TargetOEE: 85 };
-              const idx = adminData.findIndex(x => x.Process.toLowerCase() === p.toLowerCase() && (x.Project || '').toLowerCase() === proj.toLowerCase());
-              if (idx > -1) adminData.splice(idx, 1, rec); else adminData.push(rec);
-              count++;
-            });
-            renderAllAdminTables();
-            populateDropdowns();
-            alert(`✅ Đã nạp ${count} dòng (Công đoạn | Project | CT | Price $)! Bấm 'Lưu Toàn Bộ Lên Google Sheet' để đồng bộ.`);
-          }
-          e.target.value = '';
-        };
-        reader.readAsArrayBuffer(file);
-      });
-    }
-
-    // 3. Nút Xóa Toàn Bộ Dữ Liệu Sản Xuất Cũ (Reset Data)
-    document.getElementById('btnResetAllProdData')?.addEventListener('click', async () => {
-      if (!confirm("⚠️ CẢNH BÁO: Bạn có chắc muốn XÓA VĨNH VIỄN toàn bộ dữ liệu sản xuất cũ (sheet Data) để bắt đầu nhập theo chuẩn mới không?")) return;
-      if (!confirm("❗ Xác nhận lần 2: Toàn bộ lịch sử sản xuất cũ sẽ bị xóa sạch và không thể khôi phục! Tiếp tục?")) return;
-
-      const btn = document.getElementById('btnResetAllProdData');
-      btn.disabled = true; btn.innerText = "⏳ Đang xóa dữ liệu cũ...";
-      try {
-        rawData = new Array();
-        localStorage.removeItem(CACHE_STORAGE_KEY);
-        if (API_URL) {
-          const formBody = new URLSearchParams();
-          formBody.append('payload', JSON.stringify({ action: 'clearAllProduction' }));
-          await fetch(API_URL, { method: 'POST', mode: 'no-cors', body: formBody });
-        }
-        applyFilters();
-        alert("✅ Đã xóa sạch toàn bộ dữ liệu sản xuất cũ! Bây giờ bạn có thể bắt đầu nhập dữ liệu theo chuẩn Công đoạn + Project mới.");
-      } catch (err) {
-        alert("❌ Lỗi khi xóa dữ liệu: " + err.message);
-      } finally {
-        btn.disabled = false; btn.innerText = "🧨 Xóa Toàn Bộ Dữ Liệu Cũ (Sheet Data)";
-      }
-    });
-  });
-})();
+// Khởi chạy ngay cho bộ lọc trên thanh công cụ
+if (typeof populateDropdowns === 'function') populateDropdowns();
 // ==================== [KẾT THÚC KHUNG JS 13B] ====================
-// ==================== [BẮT ĐẦU KHUNG JS 14: GỢI Ý GIẢI LAO & OUTPUT THỰC TẾ (CẬP NHẬT TỨC THÌ)] ====================
-(function initSmartInputHints() {
-  function getOrCreateHint(targetEl, hintId) {
-    if (!targetEl) return null;
-    const container = targetEl.closest('.form-group') || targetEl.parentElement;
-    if (!container) return null;
-    let hint = document.getElementById(hintId);
-    if (!hint) {
-      hint = document.createElement('div');
-      hint.id = hintId;
-      hint.style.cssText = 'font-size: 11.5px; font-weight: 700; margin-top: 5px; line-height: 1.4;';
-      container.appendChild(hint);
-    }
-    return hint;
-  }
 
-  function calcTableMinutes(tbodyId, startCls, endCls, breakCls) {
-    let sum = 0;
-    document.querySelectorAll(`#${tbodyId} tr`).forEach(tr => {
-      const st = tr.querySelector(`.${startCls}`)?.value || '';
-      const en = tr.querySelector(`.${endCls}`)?.value || '';
-      const br = Number(tr.querySelector(`.${breakCls}`)?.value || 0);
-      if (st && en && typeof calcMinutes === 'function') {
-        sum += calcMinutes(st, en, br);
+// ==================== [BẮT ĐẦU KHUNG JS 14A: DIỄN GIẢI TỪNG BƯỚC THAY SỐ THỰC TẾ] ====================
+function openFormulaDictionaryPopup(categoryKey) {
+  const records = getCurrentFilteredRecords();
+  const formatUsd = v => '$' + Number(v || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+  if (categoryKey === 'SIX_SIGMA') {
+    let totalNg = 0, totalGood = 0, totalAll = 0, totalScrap = 0, totalRev = 0;
+    records.forEach(r => {
+      const tot = Number(r.TotalQty || 0);
+      const good = Number(r.GoodQty || 0);
+      const ng = Math.max(0, tot - good);
+      let price = toCleanNum(r.Price, 0);
+      if (price <= 0 && typeof findAdminStandard === 'function') {
+        price = toCleanNum(findAdminStandard(r.Process, r.Project || '').Price, 0);
       }
+      totalAll += tot; totalGood += good; totalNg += ng;
+      totalScrap += ng * price; totalRev += good * price;
     });
-    return sum;
+
+    const ngRate = totalAll > 0 ? +((totalNg / totalAll) * 100).toFixed(2) : 0;
+    const yieldPct = totalAll > 0 ? +((totalGood / totalAll) * 100).toFixed(2) : 100;
+    const dpmo = totalAll > 0 ? Math.round((totalNg / totalAll) * 1000000) : 0;
+
+    let zLong = 4.5, sigma = 6.00, cpk = 2.00;
+    if (totalAll > 0 && totalNg > 0) {
+      const yRatio = Math.max(0.0001, Math.min(0.9999966, totalGood / totalAll));
+      zLong = +calcZScoreFromYield(yRatio).toFixed(2);
+      sigma = +Math.max(0, Math.min(6.0, zLong + 1.5)).toFixed(2);
+      cpk = +Math.max(0, Math.min(2.0, sigma / 3)).toFixed(2);
+    }
+
+    const statsHtml = `
+      <div class="ap-stat-card"><div class="ap-stat-label">Chỉ Số Hiện Tại</div><div class="ap-stat-val" style="color:#0284c7;font-size:15px">Cpk ${cpk.toFixed(2)} • ${sigma.toFixed(2)}σ</div></div>
+      <div class="ap-stat-card"><div class="ap-stat-label">Mật Độ Lỗi DPMO</div><div class="ap-stat-val" style="color:#5b54d6;font-size:15px">${dpmo.toLocaleString()} DPMO</div></div>
+      <div class="ap-stat-card"><div class="ap-stat-label">Thiệt Hại Scrap Cost</div><div class="ap-stat-val" style="color:#dc2626;font-size:15px">${formatUsd(totalScrap)}</div></div>
+      <div class="ap-stat-card"><div class="ap-stat-label">Doanh Thu Hàng Đạt</div><div class="ap-stat-val" style="color:#059669;font-size:15px">${formatUsd(totalRev)}</div></div>
+    `;
+
+    const rowsHtml = `
+      <tr>
+        <td><strong>Bước 1: Tỉ lệ NG &amp; Hàng đạt</strong></td>
+        <td>Cứ 100 SP làm ra có <strong>${ngRate}%</strong> bị lỗi và <strong>${yieldPct}%</strong> đạt chuẩn.</td>
+        <td>
+          <code>Tỉ lệ NG = (${totalNg.toLocaleString()} ÷ ${totalAll.toLocaleString()}) × 100% = <strong>${ngRate}%</strong></code><br>
+          <code>Tỉ lệ đạt (Yield) = 100% − ${ngRate}% = <strong>${yieldPct}%</strong></code>
+        </td>
+      </tr>
+      <tr>
+        <td><strong>Bước 2: Quy đổi DPMO</strong></td>
+        <td>Nếu sản xuất <strong>1.000.000 SP</strong> với tỉ lệ lỗi ${ngRate}% thì sẽ sinh ra <strong>${dpmo.toLocaleString()} SP lỗi</strong>.</td>
+        <td><code>DPMO = (${totalNg.toLocaleString()} ÷ ${totalAll.toLocaleString()}) × 1.000.000 = <strong>${dpmo.toLocaleString()}</strong></code></td>
+      </tr>
+      <tr>
+        <td><strong>Bước 3: Tính Mức Sigma (${sigma.toFixed(2)}σ)</strong></td>
+        <td>Tra bảng phân phối chuẩn từ tỉ lệ đạt <strong>${yieldPct}%</strong> được <code>Z = ${zLong}</code>, sau đó cộng độ dịch chuẩn công nghiệp <strong>+1.5σ</strong>.</td>
+        <td><code>Sigma = Z(${yieldPct}%) + 1.5 = ${zLong} + 1.5 = <strong>${sigma.toFixed(2)}σ</strong></code></td>
+      </tr>
+      <tr>
+        <td><strong>Bước 4: Tính Chỉ số Cpk (${cpk.toFixed(2)})</strong></td>
+        <td>Chia mức Sigma ngắn hạn cho 3 để ra năng lực quy trình. Chuẩn đạt là <strong>Cpk ≥ 1.33</strong> (tương đương 4.0σ).</td>
+        <td><code>Cpk = ${sigma.toFixed(2)} ÷ 3 = <strong>${cpk.toFixed(2)}</strong></code> (${cpk >= 1.33 ? '✅ Đạt chuẩn' : '⚠️ Cần giảm NG để đạt ≥ 1.33'})</td>
+      </tr>
+      <tr>
+        <td><strong>Bước 5: Tính Tiền Hàng Hư &amp; Doanh Thu</strong></td>
+        <td>Nhân số lượng từng ca với đơn giá <code>Price ($)</code> khai báo trong Tab Admin.</td>
+        <td><code>Scrap = ${totalNg.toLocaleString()} NG × Price = <strong>${formatUsd(totalScrap)}</strong></code><br><code>Revenue = ${totalGood.toLocaleString()} OK × Price = <strong>${formatUsd(totalRev)}</strong></code></td>
+      </tr>
+    `;
+
+    openCustomSolutionModal({
+      title: `🧮 Chi Tiết Cách Tính Ra: Cpk ${cpk.toFixed(2)} • ${sigma.toFixed(2)}σ • ${dpmo.toLocaleString()} DPMO`,
+      subtitle: 'Từng bước thay số trực tiếp từ dữ liệu sản xuất thực tế của bạn',
+      statsHtml,
+      tableHeaders: Array.of('Bước tính toán', 'Ý nghĩa thực tế tại xưởng', 'Phép tính thay số cụ thể'),
+      rowsHtml,
+      fbProcess: records.at(0)?.Process || '',
+      fbText: `Báo cáo Six Sigma: ${ngRate}% NG (${dpmo.toLocaleString()} DPMO) ➔ ${sigma.toFixed(2)}σ ➔ Cpk ${cpk.toFixed(2)}.`,
+      targetTab: 'admin',
+      targetProc: ''
+    });
+  } else if (categoryKey === 'TPM_DOWNTIME') {
+    let totalDown = 0, totalPlan = 0, totalEvents = 0;
+    records.forEach(r => {
+      const d = Number(r.DownTime_Min || 0);
+      totalDown += d;
+      totalPlan += Number(r.PlanTime_Min || 0);
+      const items = parseHistoryString(r.DtHistory, r.DtDetails);
+      totalEvents += items.length > 0 ? items.length : (d > 0 ? 1 : 0);
+    });
+
+    const runTime = Math.max(0, totalPlan - totalDown);
+    const mttr = totalEvents > 0 ? +(totalDown / totalEvents).toFixed(1) : 0;
+    const mtbf = totalEvents > 0 ? +(runTime / totalEvents).toFixed(1) : runTime;
+    const aiPct = totalPlan > 0 ? +((runTime / totalPlan) * 100).toFixed(1) : 100;
+
+    const statsHtml = `
+      <div class="ap-stat-card"><div class="ap-stat-label">Tổng Dừng Ngoài KH</div><div class="ap-stat-val" style="color:#dc2626">${totalDown.toLocaleString()}p</div></div>
+      <div class="ap-stat-card"><div class="ap-stat-label">MTTR (TB Sửa Chữa)</div><div class="ap-stat-val" style="color:#d97706">${mttr}p</div></div>
+      <div class="ap-stat-card"><div class="ap-stat-label">MTBF (TB Chạy Ổn Định)</div><div class="ap-stat-val" style="color:#5b54d6">${mtbf.toLocaleString()}p</div></div>
+      <div class="ap-stat-card"><div class="ap-stat-label">Độ Sẵn Sàng (Ai)</div><div class="ap-stat-val" style="color:#059669">${aiPct}%</div></div>
+    `;
+
+    const rowsHtml = `
+      <tr>
+        <td><strong>1. Thời gian chạy máy thực tế</strong></td>
+        <td>Lấy tổng thời gian kế hoạch trừ đi thời gian dừng ngoài kế hoạch.</td>
+        <td><code>Chạy máy = ${totalPlan.toLocaleString()}p − ${totalDown.toLocaleString()}p = <strong>${runTime.toLocaleString()} phút</strong></code></td>
+      </tr>
+      <tr>
+        <td><strong>2. MTTR (${mttr} phút/lần)</strong></td>
+        <td>Thời gian trung bình xử lý xong 1 sự cố dừng máy (Chuẩn &lt; 15 phút).</td>
+        <td><code>MTTR = ${totalDown.toLocaleString()}p ÷ ${totalEvents} lần = <strong>${mttr} phút</strong></code></td>
+      </tr>
+      <tr>
+        <td><strong>3. MTBF (${mtbf.toLocaleString()} phút/lần)</strong></td>
+        <td>Khoảng thời gian trung bình máy chạy ổn định giữa 2 lần hỏng.</td>
+        <td><code>MTBF = ${runTime.toLocaleString()}p ÷ ${totalEvents || 1} lần = <strong>${mtbf.toLocaleString()} phút</strong></code></td>
+      </tr>
+      <tr>
+        <td><strong>4. Sẵn sàng nội tại Ai (${aiPct}%)</strong></td>
+        <td>Tỷ lệ thời gian máy sẵn sàng vận hành trên tổng thời gian kế hoạch.</td>
+        <td><code>Ai = (${runTime.toLocaleString()}p ÷ ${totalPlan.toLocaleString()}p) × 100% = <strong>${aiPct}%</strong></code></td>
+      </tr>
+    `;
+
+    openCustomSolutionModal({
+      title: `🧮 Chi Tiết Cách Tính TPM: MTTR ${mttr}p • MTBF ${mtbf.toLocaleString()}p • Ai ${aiPct}%`,
+      subtitle: 'Từng bước thay số trực tiếp từ nhật ký dừng máy của bạn',
+      statsHtml,
+      tableHeaders: Array.of('Chỉ số TPM', 'Ý nghĩa thực tế tại xưởng', 'Phép tính thay số cụ thể'),
+      rowsHtml,
+      fbProcess: records.at(0)?.Process || '',
+      fbText: `Báo cáo TPM: Tổng dừng ${totalDown}p (${totalEvents} lần) ➔ MTTR = ${mttr}p, MTBF = ${mtbf}p, Ai = ${aiPct}%.`,
+      targetTab: 'records',
+      targetProc: ''
+    });
   }
+}
+// ==================== [KẾT THÚC KHUNG JS 14A] ====================
 
-  window.updateSmartHints = function() {
-    const shiftEl = document.getElementById('inpShift');
-    const startEl = document.getElementById('outStartTime');
-    const endEl = document.getElementById('outEndTime');
-    const breakEl = document.getElementById('outBreakMin');
-    const goodEl = document.getElementById('inpGoodQty');
-    const procEl = document.getElementById('inpProcess');
-    const projEl = document.getElementById('inpProject');
-    if (!shiftEl || !startEl || !endEl || !breakEl || !goodEl) return;
-
-    const shiftVal = shiftEl.value;
-    const rawSpan = typeof calcMinutes === 'function' ? calcMinutes(startEl.value, endEl.value, 0) : 0;
-
-    // 1. Gợi ý thời gian Giải lao / Ăn cơm theo Ca
-    let sugBreak = 90;
-    let shiftLabel = 'Ca 1 (6AM–6PM)';
-    if (shiftVal === 'CA2') {
-      sugBreak = 105;
-      shiftLabel = 'Ca 2 (6PM–6AM)';
-    } else if (shiftVal === 'HC') {
-      sugBreak = 60;
-      shiftLabel = 'Hành chính';
-    } else if (rawSpan > 0 && rawSpan <= 540) {
-      sugBreak = 30;
-      shiftLabel = 'Ca 8 tiếng';
+// ==================== [BẮT ĐẦU KHUNG JS 14B: GẮN TRA CỨU VÀO THẺ KPI HÀNG HƯ, DOWNTIME & OEE/UPH] ====================
+(function bindFormulaLookupToAllKpiCards() {
+  // 1. Gắn sự kiện click tra cứu công thức cho 4 thẻ KPI của Tab Hàng Hư (#tab-ng)
+  Array.of('ng-kpi-total', 'ng-kpi-revenue', 'ng-kpi-top-code', 'ng-kpi-sigma').forEach(id => {
+    const card = document.getElementById(id)?.closest('.kpi-subcard');
+    if (card) {
+      card.style.cursor = 'pointer';
+      card.title = 'Bấm để xem giải thích ý nghĩa thực tế & công thức tính chi tiết';
+      card.addEventListener('click', () => openFormulaDictionaryPopup('SIX_SIGMA'));
     }
+  });
 
-    const breakHint = getOrCreateHint(breakEl, 'hintBreakTime');
-    if (breakHint) {
-      const curBr = Number(breakEl.value || 0);
-      const isDiff = curBr !== sugBreak;
-      breakHint.style.color = isDiff ? '#f59e0b' : '#10b981';
-      breakHint.innerHTML = isDiff
-        ? `💡 Gợi ý ${shiftLabel}: <strong>${sugBreak}p</strong> <button type="button" id="btnApplySugBreak" style="margin-left:4px; padding:1px 7px; border-radius:999px; border:1px solid #f59e0b; background:rgba(245,158,11,0.15); color:#f59e0b; font-size:10.5px; font-weight:800; cursor:pointer;">Áp dụng</button>`
-        : `✅ Chuẩn giải lao ${shiftLabel}: ${sugBreak}p`;
-
-      document.getElementById('btnApplySugBreak')?.addEventListener('click', () => {
-        breakEl.value = sugBreak;
-        window.updateSmartHints();
-      });
+  // 2. Gắn sự kiện click tra cứu công thức cho 4 thẻ KPI của Tab Downtime (#tab-downtime)
+  Array.of('dt-kpi-total', 'dt-kpi-mttr', 'dt-kpi-top-code', 'dt-kpi-mtbf').forEach(id => {
+    const card = document.getElementById(id)?.closest('.kpi-subcard');
+    if (card) {
+      card.style.cursor = 'pointer';
+      card.title = 'Bấm để xem giải thích ý nghĩa thực tế & công thức tính TPM';
+      card.addEventListener('click', () => openFormulaDictionaryPopup('TPM_DOWNTIME'));
     }
+  });
 
-    // 2. Tính thời gian chạy máy thực tế sau khi trừ Giải lao, Downtime & Plan Downtime
-    const shiftNetMin = typeof calcMinutes === 'function' ? calcMinutes(startEl.value, endEl.value, Number(breakEl.value || 0)) : 0;
-    const dtMin = calcTableMinutes('dtBody', 'dt-start', 'dt-end', 'dt-break');
-    const planDtMin = calcTableMinutes('planDtBody', 'pdt-start', 'pdt-end', 'pdt-break');
-    const actualRunMin = Math.max(0, shiftNetMin - dtMin - planDtMin);
+  // 3. Tự động chèn thêm Bảng Giải Thích Công Thức OEE / A / P / Q / UPH vào trong Popup Chẩn Đoán OEE & UPH
+  const prevDiagnosisPopup = window.openKpiDiagnosisPopup;
+  window.openKpiDiagnosisPopup = function(factorType) {
+    if (typeof prevDiagnosisPopup === 'function') prevDiagnosisPopup(factorType);
 
-    const procName = procEl?.value || '';
-    const projName = projEl?.value || '';
-    const spec = typeof window.lookupProcessProjectSpec === 'function'
-      ? window.lookupProcessProjectSpec(procName, projName)
-      : { CycleTime_Sec: 10, TargetOEE: 85 };
+    const bodyEl = document.getElementById('apModalBody');
+    if (!bodyEl) return;
 
-    const ct = Number(spec.CycleTime_Sec || 10);
-    const stdOutput100 = ct > 0 ? Math.floor((actualRunMin * 60) / ct) : 0;
-    const targetOeePct = Number(spec.TargetOEE || 85);
-    const targetOutputOee = Math.round(stdOutput100 * (targetOeePct / 100));
+    const oldFormulaBox = document.getElementById('apOeeFormulaGuideBox');
+    if (oldFormulaBox) oldFormulaBox.remove();
 
-    goodEl.placeholder = stdOutput100 > 0 ? `Chuẩn 100%: ${stdOutput100}` : 'VD: 1480';
+    const guideBox = document.createElement('div');
+    guideBox.id = 'apOeeFormulaGuideBox';
+    guideBox.style.cssText = 'margin-top:16px; padding-top:14px; border-top:1.5px dashed var(--glass-border);';
+    guideBox.innerHTML = `
+      <div class="ap-section-title">📘 CÔNG THỨC &amp; Ý NGHĨA CÁC CHỈ SỐ HIỆU SUẤT (OEE • A • P • Q • UPH)</div>
+      <div class="table-responsive">
+        <table class="modern-table">
+          <thead>
+            <tr>
+              <th style="width:160px;">Chỉ số</th>
+              <th>Ý nghĩa thực tế</th>
+              <th>Công thức tính chuẩn trên hệ thống</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>OEE (%)</strong></td>
+              <td>Hiệu suất thiết bị toàn phần (tổng hợp cả 3 yếu tố Thời gian, Tốc độ và Chất lượng).</td>
+              <td><code>OEE = Availability × Performance × Quality</code><br><span style="font-size:11.5px;color:var(--text-sub)">Total Loss = 100% − OEE = A Loss + P Loss + Q Loss</span></td>
+            </tr>
+            <tr>
+              <td><strong>Availability (A)</strong></td>
+              <td>Tỷ lệ thời gian máy thực sự chạy so với thời gian kế hoạch (đo tổn thất do dừng máy).</td>
+              <td><code>A = (Plan Time − Down Time) ÷ Plan Time</code><br><span style="font-size:11.5px;color:var(--text-sub)">A Loss = (1 − A) × 100%</span></td>
+            </tr>
+            <tr>
+              <td><strong>Performance (P)</strong></td>
+              <td>Tốc độ chạy thực tế của máy so với tốc độ định mức Cycle Time chuẩn.</td>
+              <td><code>P = (Tổng SL × Cycle Time chuẩn) ÷ (Thời gian chạy × 60s)</code><br><span style="font-size:11.5px;color:var(--text-sub)">P Loss = A × (1 − P) × 100%</span></td>
+            </tr>
+            <tr>
+              <td><strong>Quality (Q)</strong></td>
+              <td>Tỷ lệ sản phẩm đạt chuẩn trên tổng số sản phẩm đã sản xuất ra.</td>
+              <td><code>Q = SL Đạt (Good) ÷ Tổng SL (Good + NG)</code><br><span style="font-size:11.5px;color:var(--text-sub)">Q Loss = A × P × (1 − Q) × 100%</span></td>
+            </tr>
+            <tr>
+              <td><strong>UPH (pcs/h)</strong></td>
+              <td>Năng suất trung bình số sản phẩm đạt chuẩn làm ra trong 1 giờ chạy máy.</td>
+              <td><code>UPH Thực tế = SL Đạt ÷ (Thời gian chạy ÷ 60)</code><br><code>Target UPH = 3600 ÷ Cycle Time (giây)</code></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    `;
 
-    const outHint = getOrCreateHint(goodEl, 'hintOutputTarget');
-    if (outHint) {
-      outHint.style.color = '#3cd6d6';
-      outHint.innerHTML = `
-        ⚡ Chạy thực tế: <strong>${actualRunMin}p</strong> <span style="opacity:0.8;">(Ca ${shiftNetMin}p − DT ${dtMin}p − PlanDT ${planDtMin}p)</span><br>
-        🎯 Gợi ý Output (C/T ${ct}s): <strong style="color:#10b981;">${stdOutput100.toLocaleString()} pcs</strong> <span style="color:#a78bfa;">(Target ${targetOeePct}%: ${targetOutputOee.toLocaleString()} pcs)</span>
-      `;
-    }
+    const capaBox = document.getElementById('apCapaSectionBox');
+    if (capaBox) bodyEl.insertBefore(guideBox, capaBox);
+    else bodyEl.appendChild(guideBox);
   };
+})();
+// ==================== [KẾT THÚC KHUNG JS 14B] ====================
+// ==================== [BẮT ĐẦU KHUNG JS 15A: CHECKBOX SỔ XUỐNG CHO NĂM, THÁNG, CA, PROJECT & CÔNG ĐOẠN] ====================
+const multiFilterState = {
+  filterYear: { set: new Set(), allUnchecked: false, allLabel: 'Tất cả năm', shortLabel: 'Năm' },
+  filterMonth: { set: new Set(), allUnchecked: false, allLabel: 'Tất cả tháng', shortLabel: 'Tháng' },
+  filterShift: { set: new Set(), allUnchecked: false, allLabel: 'Tất cả ca', shortLabel: 'Ca' },
+  filterProject: { set: new Set(), allUnchecked: false, allLabel: 'Tất cả Project', shortLabel: 'Project' },
+  filterProcess: { set: new Set(), allUnchecked: false, allLabel: 'Tất cả công đoạn', shortLabel: 'Công đoạn' }
+};
 
-  function applyShiftPreset(shiftVal) {
-    const startEl = document.getElementById('outStartTime');
-    const endEl = document.getElementById('outEndTime');
-    const breakEl = document.getElementById('outBreakMin');
-    if (!startEl || !endEl || !breakEl) return;
+function buildMultiSelectDropdown(selectId) {
+  const selEl = document.getElementById(selectId);
+  const state = multiFilterState[selectId];
+  if (!selEl || !state) return;
 
-    if (shiftVal === 'CA1') {
-      startEl.value = '06:00';
-      endEl.value = '18:00';
-      breakEl.value = 90;
-    } else if (shiftVal === 'CA2') {
-      startEl.value = '18:00';
-      endEl.value = '06:00';
-      breakEl.value = 105;
-    } else if (shiftVal === 'HC') {
-      startEl.value = '08:00';
-      endEl.value = '17:00';
-      breakEl.value = 60;
-    }
-    window.updateSmartHints();
+  selEl.style.display = 'none';
+  let wrap = document.getElementById(selectId + '_multiWrap');
+  if (!wrap) {
+    wrap = document.createElement('div');
+    wrap.id = selectId + '_multiWrap';
+    wrap.className = 'proc-dropdown-wrap';
+    wrap.innerHTML = `
+      <button type="button" id="${selectId}_multiBtn" class="pill-select" style="font-weight:700;"></button>
+      <div id="${selectId}_multiMenu" class="proc-dropdown-menu"></div>
+    `;
+    selEl.parentNode.insertBefore(wrap, selEl);
+
+    const btn = document.getElementById(selectId + '_multiBtn');
+    const menu = document.getElementById(selectId + '_multiMenu');
+    btn.onclick = e => {
+      e.stopPropagation();
+      document.querySelectorAll('.proc-dropdown-menu').forEach(m => { if (m !== menu) m.classList.remove('open'); });
+      menu.classList.toggle('open');
+    };
   }
 
-  // Lắng nghe trực tiếp trên document (chạy ngay cả sau khi DOM đã tải xong)
-  document.addEventListener('change', e => {
-    const t = e.target;
-    if (!t || !t.closest('#tab-input')) return;
-    if (t.id === 'inpShift') applyShiftPreset(t.value);
-    else setTimeout(window.updateSmartHints, 40);
-  });
+  const btn = document.getElementById(selectId + '_multiBtn');
+  const menu = document.getElementById(selectId + '_multiMenu');
+  const optionsList = Array.from(selEl.options)
+    .filter(o => o.value && o.value !== 'ALL')
+    .map(o => ({ val: String(o.value), text: o.text }));
 
-  document.addEventListener('input', e => {
-    if (e.target && e.target.closest('#tab-input')) {
-      setTimeout(window.updateSmartHints, 40);
+  menu.innerHTML = '';
+
+  // Dòng "Tất cả..."
+  const allLabel = document.createElement('label');
+  allLabel.className = 'proc-dropdown-item select-all-item';
+  const allChk = document.createElement('input');
+  allChk.type = 'checkbox';
+  allChk.checked = !state.allUnchecked && state.set.size === 0;
+  allChk.onchange = () => {
+    if (allChk.checked) {
+      state.allUnchecked = false;
+      state.set.clear();
+    } else {
+      state.allUnchecked = true;
+      state.set.clear();
     }
+    buildMultiSelectDropdown(selectId);
+    applyFilters();
+  };
+  allLabel.appendChild(allChk);
+  allLabel.appendChild(document.createTextNode(state.allLabel));
+  menu.appendChild(allLabel);
+
+  // Từng lựa chọn con
+  optionsList.forEach(opt => {
+    const lbl = document.createElement('label');
+    lbl.className = 'proc-dropdown-item';
+    const chk = document.createElement('input');
+    chk.type = 'checkbox';
+    chk.checked = !state.allUnchecked && (state.set.size === 0 || state.set.has(opt.val));
+    chk.onchange = () => {
+      if (state.allUnchecked) {
+        state.allUnchecked = false;
+        if (chk.checked) state.set.add(opt.val);
+      } else if (state.set.size === 0) {
+        optionsList.forEach(x => state.set.add(x.val));
+        if (!chk.checked) state.set.delete(opt.val);
+      } else {
+        if (chk.checked) state.set.add(opt.val); else state.set.delete(opt.val);
+      }
+
+      if (state.set.size === 0) {
+        state.allUnchecked = true;
+      } else if (state.set.size === optionsList.length) {
+        state.set.clear();
+        state.allUnchecked = false;
+      }
+      buildMultiSelectDropdown(selectId);
+      applyFilters();
+    };
+    lbl.appendChild(chk);
+    lbl.appendChild(document.createTextNode(opt.text));
+    menu.appendChild(lbl);
   });
 
-  document.addEventListener('click', e => {
-    const t = e.target;
-    if (t && t.closest('#tab-input') && (t.classList.contains('del-btn') || t.id?.startsWith('btnAdd'))) {
-      setTimeout(window.updateSmartHints, 60);
-    }
-  });
-
-  // Chạy ngay lập tức lúc khởi tạo
-  const shiftEl = document.getElementById('inpShift');
-  if (shiftEl && typeof editingRecordMode !== 'undefined' && !editingRecordMode) {
-    applyShiftPreset(shiftEl.value || 'CA1');
+  if (state.allUnchecked) {
+    btn.innerText = `☐ ${state.shortLabel} (0) ▾`;
+  } else if (state.set.size === 0) {
+    btn.innerText = `☑️ ${state.allLabel} ▾`;
   } else {
-    window.updateSmartHints();
+    btn.innerText = `☑️ ${state.shortLabel} (${state.set.size}/${optionsList.length}) ▾`;
   }
-})();
-// ==================== [KẾT THÚC KHUNG JS 14] ====================
+}
 
-// ==================== [BẮT ĐẦU KHUNG JS 15: KIỂM SOÁT GIỜ DỪNG & CẬP NHẬT LẠI OUTPUT NGAY] ====================
-(function initShiftTimeGuard() {
-  function toMins(tStr) {
-    if (!tStr || !tStr.includes(':')) return -1;
-    const p = tStr.split(':').map(Number);
-    return p.at(0) * 60 + p.at(1);
+function refreshAllTopFilterDropdowns() {
+  Array.of('filterYear', 'filterMonth', 'filterShift', 'filterProject', 'filterProcess').forEach(id => buildMultiSelectDropdown(id));
+}
+
+const oldPopulateDropdowns15 = window.populateDropdowns;
+window.populateDropdowns = function() {
+  if (typeof oldPopulateDropdowns15 === 'function') oldPopulateDropdowns15();
+  refreshAllTopFilterDropdowns();
+};
+
+window.getCurrentFilteredRecords = function() {
+  const sYear = multiFilterState.filterYear;
+  const sMonth = multiFilterState.filterMonth;
+  const sShift = multiFilterState.filterShift;
+  const sProj = multiFilterState.filterProject;
+  const sProc = multiFilterState.filterProcess;
+
+  if (sYear.allUnchecked || sMonth.allUnchecked || sShift.allUnchecked || sProj.allUnchecked || sProc.allUnchecked) {
+    return new Array();
   }
 
-  function isTimeInsideShift(tStr, sShift, eShift) {
-    const t = toMins(tStr);
-    const s = toMins(sShift);
-    const e = toMins(eShift);
-    if (t < 0 || s < 0 || e < 0) return true;
-    if (s < e) return t >= s && t <= e;
-    if (s > e) return t >= s || t <= e;
+  const fDate = document.getElementById('filterDate')?.value || '';
+  return rawData.filter(row => {
+    const rowDateStr = String(row.Date).substring(0, 10);
+    const rYear = String(row.Year || '');
+    const rMonth = String(row.Month || '');
+    const rShift = String(row.Shift || '').trim();
+    const rProj = String(row.Project || '').trim();
+    const rProc = String(row.Process || '').trim();
+
+    if (sYear.set.size > 0 && !sYear.set.has(rYear)) return false;
+    if (sMonth.set.size > 0 && !sMonth.set.has(rMonth)) return false;
+    if (sShift.set.size > 0 && !sShift.set.has(rShift)) return false;
+    if (sProj.set.size > 0 && !sProj.set.has(rProj)) return false;
+    if (sProc.set.size > 0 && !sProc.set.has(rProc)) return false;
+    if (fDate && rowDateStr !== fDate) return false;
     return true;
-  }
+  });
+};
 
-  function validateRow(tr, sShift, eShift, autoFix) {
-    const stInp = tr.querySelector('.dt-start, .pdt-start');
-    const enInp = tr.querySelector('.dt-end, .pdt-end');
-    if (!stInp || !enInp) return { ok: true, changed: false };
+window.applyFilters = function() {
+  const searchKw = (document.getElementById('searchRecordText')?.value || '').trim().toLowerCase();
+  const baseRows = window.getCurrentFilteredRecords();
+  const filtered = searchKw
+    ? baseRows.filter(row => `${row.Project || ''} ${row.Process} ${row.NgDetails || ''} ${row.DtDetails || ''} ${row.PlanDtDetails || ''}`.toLowerCase().includes(searchKw))
+    : baseRows;
 
-    const s = toMins(sShift);
-    const e = toMins(eShift);
-    const isDayShift = s >= 0 && e > s;
-    let didAutoFix = false;
+  renderDashboards(filtered);
+  renderRecordsTable(filtered);
+  if (typeof analyzeDeepDowntimeAndNg === 'function') analyzeDeepDowntimeAndNg(filtered);
+  if (typeof updateProcOeeChartOnly === 'function') updateProcOeeChartOnly();
+  if (typeof updateProcUphChartOnly === 'function') updateProcUphChartOnly();
+};
 
-    if (isDayShift) {
-      stInp.min = sShift;
-      stInp.max = eShift;
-      enInp.min = stInp.value && isTimeInsideShift(stInp.value, sShift, eShift) ? stInp.value : sShift;
-      enInp.max = eShift;
+document.getElementById('btnResetFilter')?.addEventListener('click', () => {
+  Object.values(multiFilterState).forEach(st => { st.set.clear(); st.allUnchecked = false; });
+  refreshAllTopFilterDropdowns();
+  applyFilters();
+});
+// ==================== [KẾT THÚC KHUNG JS 15A] ====================
+// ==================== [BẮT ĐẦU KHUNG JS 15B: ĐỔI MÀU SỐ & VÒNG TRÒN DONUT KHI THẤP HƠN TARGET] ====================
+function applyTargetColorToCard(valElId, ringElId, actualVal, targetVal, warnRatio = 0.9) {
+  const valEl = document.getElementById(valElId);
+  const ringEl = document.getElementById(ringElId);
+  const progCircle = ringEl?.querySelector('circle.donut-prog');
+
+  let textColor = '#16a34a';   // Xanh lá (Đạt chuẩn >= Target)
+  let strokeColor = '#16a34a';
+
+  if (targetVal > 0 && actualVal < targetVal) {
+    if (actualVal >= targetVal * warnRatio) {
+      textColor = '#d97706';   // Cam (Cảnh báo - tiệm cận Target)
+      strokeColor = '#f59e0b';
     } else {
-      stInp.removeAttribute('min');
-      stInp.removeAttribute('max');
-      enInp.removeAttribute('min');
-      enInp.removeAttribute('max');
+      textColor = '#dc2626';   // Đỏ (Dưới chuẩn nhiều)
+      strokeColor = '#ef4444';
     }
-
-    let errMsg = '';
-    const checkSingle = (inp, label) => {
-      if (!inp.value) return;
-      if (!isTimeInsideShift(inp.value, sShift, eShift)) {
-        if (autoFix && isDayShift) {
-          const mins = toMins(inp.value);
-          if (mins > e) {
-            const amMins = mins - 720;
-            if (amMins >= s && amMins <= e) {
-              const hh = String(Math.floor(amMins / 60)).padStart(2, '0');
-              const mm = String(amMins % 60).padStart(2, '0');
-              const oldVal = inp.value;
-              inp.value = `${hh}:${mm}`;
-              didAutoFix = true;
-              errMsg = `💡 Đã tự đổi ${oldVal} (PM) thành ${inp.value} (AM) cho đúng khung Ca ngày (${sShift}–${eShift})!`;
-              return;
-            }
-          }
-        }
-        errMsg = `🚨 Giờ ${label} (${inp.value}) nằm ngoài khung ca (${sShift}–${eShift})!`;
-      }
-    };
-
-    checkSingle(stInp, 'Bắt đầu');
-    checkSingle(enInp, 'Kết thúc');
-
-    if (!errMsg && stInp.value && enInp.value) {
-      const ds = toMins(stInp.value);
-      const de = toMins(enInp.value);
-      if (isDayShift && de < ds) {
-        errMsg = `🚨 Giờ Kết thúc (${enInp.value}) phải sau giờ Bắt đầu (${stInp.value})!`;
-      } else if (s > e) {
-        const normDs = ds >= s ? ds - s : ds + (1440 - s);
-        const normDe = de >= s ? de - s : de + (1440 - s);
-        if (normDe < normDs) {
-          errMsg = `🚨 Giờ Kết thúc (${enInp.value}) sai thứ tự trong Ca đêm (${sShift}–${eShift})!`;
-        }
-      }
-    }
-
-    let errTag = tr.querySelector('.dt-time-err');
-    const isHardError = errMsg.startsWith('🚨');
-
-    if (errMsg) {
-      stInp.style.borderColor = isHardError ? '#f43f5e' : '#f59e0b';
-      enInp.style.borderColor = isHardError ? '#f43f5e' : '#f59e0b';
-      if (!errTag) {
-        errTag = document.createElement('div');
-        errTag.className = 'dt-time-err';
-        errTag.style.cssText = 'font-size:11.5px; font-weight:800; margin-top:5px; line-height:1.35;';
-        enInp.parentElement.appendChild(errTag);
-      }
-      errTag.style.color = isHardError ? '#f43f5e' : '#f59e0b';
-      errTag.innerText = errMsg;
-    } else {
-      stInp.style.borderColor = '';
-      enInp.style.borderColor = '';
-      if (errTag) errTag.remove();
-    }
-
-    return { ok: !isHardError, changed: didAutoFix };
   }
 
-  function validateAllRows(autoFix = false) {
-    const sShift = document.getElementById('outStartTime')?.value || '';
-    const eShift = document.getElementById('outEndTime')?.value || '';
-    let allOk = true;
-    let anyChanged = false;
-    document.querySelectorAll('#dtBody tr, #planDtBody tr').forEach(tr => {
-      const res = validateRow(tr, sShift, eShift, autoFix);
-      if (!res.ok) allOk = false;
-      if (res.changed) anyChanged = true;
-    });
-    // Kích hoạt tính lại Gợi ý Output ngay sau khi tự động đổi PM -> AM
-    if (anyChanged) {
-      document.getElementById('outBreakMin')?.dispatchEvent(new Event('input', { bubbles: true }));
-    }
-    return allOk;
+  if (valEl) {
+    valEl.style.color = textColor;
   }
-
-  document.addEventListener('change', e => {
-    const t = e.target;
-    if (t && t.matches('#outStartTime, #outEndTime, #inpShift, .dt-start, .dt-end, .pdt-start, .pdt-end')) {
-      setTimeout(() => validateAllRows(true), 20);
-    }
-  }, true);
-
-  document.addEventListener('input', e => {
-    const t = e.target;
-    if (t && t.matches('.dt-start, .dt-end, .pdt-start, .pdt-end')) {
-      validateAllRows(false);
-    }
-  }, true);
-
-  document.addEventListener('submit', e => {
-    if (e.target && e.target.id === 'prodForm') {
-      if (!validateAllRows(false)) {
-        e.preventDefault();
-        e.stopImmediatePropagation();
-        alert("❌ Không thể lưu! Thời gian Downtime / Plan Downtime đang nằm ngoài khung giờ làm việc của ca. Vui lòng sửa lại các ô viền đỏ.");
-      }
-    }
-  }, true);
-
-  validateAllRows(true);
-})();
-// ==================== [KẾT THÚC KHUNG JS 15] ====================
-// ==================== [BẮT ĐẦU KHUNG JS FIX: SỬA CHUYỂN TAB MOBILE, XÓA CACHE CŨ & TẢI NHANH] ====================
-(function fixMobileTabsAndPurgeOldCache() {
-  // 1. Gắn lại sự kiện chuyển Tab an toàn cho cả chuột máy tính & cảm ứng điện thoại
-  function bindMobileSafeTabs() {
-    document.querySelectorAll('.pill-btn[data-tab]').forEach(btn => {
-      const freshBtn = btn.cloneNode(true);
-      btn.parentNode.replaceChild(freshBtn, btn);
-
-      const switchTabHandler = function(e) {
-        if (e) e.preventDefault();
-        const tabName = this.getAttribute('data-tab');
-        if (!tabName) return;
-        if (tabName === 'admin' && typeof verifyEditPassword === 'function' && !verifyEditPassword()) return;
-
-        const targetEl = document.getElementById('tab-' + tabName);
-        if (!targetEl) return;
-
-        document.querySelectorAll('.tab-content').forEach(el => { el.style.display = 'none'; });
-        document.querySelectorAll('.pill-btn').forEach(el => { el.classList.remove('active'); });
-
-        targetEl.style.display = 'block';
-        this.classList.add('active');
-
-        const filterBar = document.getElementById('filterBar');
-        if (filterBar) {
-          filterBar.style.display = Array.of('oee', 'uph', 'downtime', 'ng', 'records').includes(tabName) ? 'flex' : 'none';
-        }
-        if (typeof applyFilters === 'function') applyFilters();
-      };
-
-      freshBtn.addEventListener('click', switchTabHandler);
-    });
+  if (progCircle) {
+    progCircle.style.stroke = strokeColor;
   }
-
-  // 2. Xóa sạch cache dữ liệu cũ chứa tên công đoạn kèm ngoặc đơn "(Lumbar)" nếu đã chuyển sang chuẩn mới
-  try {
-    const rawCache = localStorage.getItem('oee_dashboard_cache_v1');
-    if (rawCache && rawCache.includes('Punching (Lumbar)')) {
-      localStorage.removeItem('oee_dashboard_cache_v1');
-      if (Array.isArray(window.adminData)) {
-        window.adminData = window.adminData.filter(x => !String(x.Process || '').includes('(Lumbar)'));
-      }
-    }
-  } catch (err) {}
-
-  // 3. Đảm bảo nút Đồng bộ xóa cache cũ & tải lại dữ liệu mới nhất ngay lập tức
-  const syncBtn = document.getElementById('btnSyncNow');
-  if (syncBtn) {
-    syncBtn.onclick = function() {
-      try { localStorage.removeItem('oee_dashboard_cache_v1'); } catch (e) {}
-      window.isEditingAdmin = false;
-      window.lastDataSnapshot = '';
-      if (typeof fetchAllData === 'function') fetchAllData(true);
-    };
+  if (ringEl) {
+    const ringTxt = ringEl.querySelector('.ring-text');
+    if (ringTxt) ringTxt.style.color = textColor;
   }
+}
 
-  // Chạy ngay lập tức
-  bindMobileSafeTabs();
-  if (typeof populateDropdowns === 'function') populateDropdowns();
-  if (typeof applyFilters === 'function') applyFilters();
-})();
-// ==================== [KẾT THÚC KHUNG JS FIX] ====================
+const prevSyncKpi15 = window.syncKpiDonutsAndNeonAlerts;
+window.syncKpiDonutsAndNeonAlerts = function() {
+  if (typeof prevSyncKpi15 === 'function') prevSyncKpi15();
+
+  // 1. Lấy giá trị thực tế và Target của OEE, A, P, Q
+  const oeeVal = parseFloat(document.getElementById('kpi-oee')?.innerText) || 0;
+  const oeeTargetTxt = document.getElementById('kpi-oee-target')?.innerText || '';
+  const oeeTarget = parseFloat(oeeTargetTxt.replace(/[^0-9.]/g, '')) || 85;
+
+  const availVal = parseFloat(document.getElementById('kpi-avail')?.innerText) || 0;
+  const perfVal = parseFloat(document.getElementById('kpi-perf')?.innerText) || 0;
+  const qualVal = parseFloat(document.getElementById('kpi-qual')?.innerText) || 0;
+
+  // Áp dụng màu Xanh / Cam / Đỏ cho cả số & vòng tròn Donut (OEE vs Target TB, A vs 90%, P vs 95%, Q vs 99%)
+  applyTargetColorToCard('kpi-oee', 'ring-oee', oeeVal, oeeTarget, 0.92);
+  applyTargetColorToCard('kpi-avail', 'ring-avail', availVal, 90, 0.90);
+  applyTargetColorToCard('kpi-perf', 'ring-perf', perfVal, 95, 0.90);
+  applyTargetColorToCard('kpi-qual', 'ring-qual', qualVal, 99, 0.96);
+
+  // 2. Lấy giá trị thực tế và Target của UPH
+  const uphVal = parseFloat((document.getElementById('kpi-uph')?.innerText || '').replace(/,/g, '')) || 0;
+  const uphTargetTxt = document.getElementById('kpi-uph-target')?.innerText || '';
+  const uphTarget = parseFloat(uphTargetTxt.replace(/[^0-9.]/g, '')) || 0;
+  applyTargetColorToCard('kpi-uph', 'ring-uph', uphVal, uphTarget, 0.90);
+};
+
+// Kích hoạt khởi tạo ngay 5 bộ lọc Checkbox & cập nhật màu KPI
+refreshAllTopFilterDropdowns();
+if (typeof applyFilters === 'function') applyFilters();
+// ==================== [KẾT THÚC KHUNG JS 15B] ====================
