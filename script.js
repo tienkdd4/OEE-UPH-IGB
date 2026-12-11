@@ -3563,3 +3563,187 @@ window.syncKpiDonutsAndNeonAlerts = function() {
 refreshAllTopFilterDropdowns();
 if (typeof applyFilters === 'function') applyFilters();
 // ==================== [KẾT THÚC KHUNG JS 15B] ====================
+// ==================== [BẮT ĐẦU KHUNG JS 16: HIỂN THỊ ĐẦY ĐỦ SỐ LIỆU & TARGET TRÊN MỌI BIỂU ĐỒ] ====================
+(function enableAllChartLabelsAndTargets() {
+  if (typeof Chart === 'undefined') return;
+
+  // 1. Plugin toàn cục vẽ số liệu trực tiếp lên tất cả biểu đồ (OEE Công đoạn, UPH Công đoạn, Pareto DT & Pareto NG)
+  Chart.register({
+    id: 'universalChartDataLabels',
+    afterDatasetsDraw(chart) {
+      const id = chart.canvas?.id;
+      const targetCharts = Array.of('procOeeChart', 'procUphChart', 'dtParetoChart', 'ngParetoChart');
+      if (!targetCharts.includes(id)) return;
+
+      const isDark = document.body.classList.contains('dark-mode');
+      const ctx = chart.ctx;
+      ctx.save();
+      ctx.textAlign = 'center';
+
+      // Vẽ số liệu cho Dataset chính (Index 0: Cột OEE %, Đường UPH, Cột Downtime, Cột NG)
+      const ds0 = chart.data.datasets.at(0);
+      const meta0 = chart.getDatasetMeta(0);
+      if (ds0 && meta0 && !meta0.hidden) {
+        ctx.font = 'bold 11.5px sans-serif';
+        meta0.data.forEach((el, idx) => {
+          const val = ds0.data.at(idx);
+          if (val === null || val === undefined) return;
+          const numVal = Number(val);
+
+          if (id === 'procOeeChart') {
+            if (numVal > 0) {
+              const barH = Math.abs(el.base - el.y);
+              if (barH >= 26 && !isDark) {
+                ctx.fillStyle = '#ffffff';
+                ctx.textBaseline = 'top';
+                ctx.fillText(`${numVal}%`, el.x, el.y + 8);
+              } else {
+                ctx.fillStyle = isDark ? '#f8fafc' : '#0f172a';
+                ctx.textBaseline = 'bottom';
+                ctx.fillText(`${numVal}%`, el.x, el.y - 6);
+              }
+            } else {
+              ctx.fillStyle = isDark ? '#94a3b8' : '#64748b';
+              ctx.textBaseline = 'bottom';
+              ctx.fillText('0%', el.x, el.y - 6);
+            }
+          } else if (id === 'procUphChart') {
+            ctx.fillStyle = isDark ? '#34d399' : '#047857';
+            ctx.textBaseline = 'bottom';
+            ctx.fillText(`${numVal}`, el.x, el.y - 10);
+          } else if (id === 'dtParetoChart' || id === 'ngParetoChart') {
+            if (numVal > 0) {
+              const suffix = id === 'dtParetoChart' ? 'p' : '';
+              ctx.fillStyle = isDark ? '#f8fafc' : '#0f172a';
+              ctx.textBaseline = 'bottom';
+              ctx.fillText(`${numVal}${suffix}`, el.x, el.y - 6);
+            }
+          }
+        });
+      }
+
+      // Vẽ nhãn Target cho đường mục tiêu (Dataset Index 1) trên biểu đồ Công đoạn
+      const ds1 = chart.data.datasets.at(1);
+      const meta1 = chart.getDatasetMeta(1);
+      if ((id === 'procOeeChart' || id === 'procUphChart') && ds1 && meta1 && !meta1.hidden) {
+        ctx.font = 'bold 10.5px sans-serif';
+        ctx.fillStyle = isDark ? '#cbd5e1' : '#334155';
+        ctx.textBaseline = 'bottom';
+        meta1.data.forEach((pt, idx) => {
+          const tVal = ds1.data.at(idx);
+          if (tVal !== null && tVal !== undefined && Number(tVal) > 0) {
+            const unit = id === 'procOeeChart' ? '%' : '';
+            ctx.fillText(`Mục tiêu: ${tVal}${unit}`, pt.x, pt.y - 8);
+          }
+        });
+      }
+
+      ctx.restore();
+    }
+  });
+
+  // 2. Nâng cấp hàm vẽ Biểu đồ Công đoạn để đường Target luôn nối liền & có đầy đủ thông tin
+  const origDrawSingleProc = window.drawSingleProcChart;
+  window.drawSingleProcChart = function(canvasId, instRef, isOeeMode, filteredRows, selectedSet) {
+    const chart = origDrawSingleProc(canvasId, instRef, isOeeMode, filteredRows, selectedSet);
+    if (!chart) return chart;
+
+    // Điền giá trị Target chuẩn từ Admin cho cả những công đoạn chưa có dữ liệu chạy máy trong kỳ lọc
+    const labels = chart.data.labels || [];
+    const targetDs = chart.data.datasets.at(1);
+    if (targetDs) {
+      targetDs.borderDash = Array.of(6, 6);
+      targetDs.pointRadius = 4;
+      targetDs.pointBackgroundColor = '#475569';
+      targetDs.spanGaps = true;
+      targetDs.data = labels.map((pName, i) => {
+        const curT = Number(targetDs.data.at(i) || 0);
+        if (curT > 0) return curT;
+        const std = typeof findAdminStandard === 'function' ? findAdminStandard(pName) : null;
+        if (!std) return 0;
+        return isOeeMode ? toCleanNum(std.TargetOEE, 85) : (toCleanNum(std.TargetUPH, 0) || (toCleanNum(std.CycleTime_Sec, 0) > 0 ? +(3600 / toCleanNum(std.CycleTime_Sec)).toFixed(1) : 0));
+      });
+    }
+
+    // Bật chế độ tương tác Tooltip hiển thị đầy đủ thông tin khi rê chuột / chạm vào cột
+    chart.options.interaction = { mode: 'index', intersect: false };
+    chart.options.layout = { padding: { top: 34, left: 12, right: 12 } };
+    chart.update();
+    return chart;
+  };
+
+  if (typeof updateProcOeeChartOnly === 'function') updateProcOeeChartOnly();
+  if (typeof updateProcUphChartOnly === 'function') updateProcUphChartOnly();
+})();
+// ==================== [KẾT THÚC KHUNG JS 16] ====================
+// ==================== [BẮT ĐẦU KHUNG JS 17: GIỮ HỘP CHỌN ĐỨNG IM KHI TICK NHIỀU & XẾP 1 CỘT DỌC] ====================
+(function keepMultiSelectMenuOpenAndVertical() {
+  // 1. Đảm bảo bấm bên trong hộp menu không bao giờ làm đóng hộp
+  document.addEventListener('click', function(e) {
+    if (e.target.closest('.proc-dropdown-menu')) {
+      e.stopPropagation();
+    }
+  }, true);
+
+  // 2. Nâng cấp hàm vẽ Dropdown cho biểu đồ OEE & UPH công đoạn (Giữ trạng thái mở + Xếp 1 cột dọc gọn gàng)
+  const prevRenderProcBox = window.renderMultiProcCheckboxes;
+  if (typeof prevRenderProcBox === 'function') {
+    window.renderMultiProcCheckboxes = function(boxId, btnId, selectedSet, onChangeCallback) {
+      const box = document.getElementById(boxId);
+      const wasOpen = box ? box.classList.contains('open') : false;
+
+      prevRenderProcBox(boxId, btnId, selectedSet, onChangeCallback);
+
+      if (box) {
+        box.style.display = '';
+        box.style.flexDirection = 'column';
+        box.style.flexWrap = 'nowrap';
+        box.style.overflowX = 'hidden';
+        box.style.minWidth = '270px';
+        box.style.maxWidth = '340px';
+        if (wasOpen) box.classList.add('open');
+
+        // Thêm nút "✓ Xong" ở cuối danh sách để đóng nhanh sau khi chọn xong
+        if (!box.querySelector('.dropdown-done-btn')) {
+          const doneWrap = document.createElement('div');
+          doneWrap.style.cssText = 'position:sticky; bottom:0; padding-top:6px; margin-top:4px; background:var(--panel-solid); border-top:1px solid var(--glass-border); text-align:right;';
+          const doneBtn = document.createElement('button');
+          doneBtn.type = 'button';
+          doneBtn.className = 'primary-neon-btn dropdown-done-btn';
+          doneBtn.style.cssText = 'padding:5px 14px; font-size:11.5px; width:100%;';
+          doneBtn.innerText = '✓ Xong';
+          doneBtn.onclick = ev => {
+            ev.stopPropagation();
+            box.classList.remove('open');
+          };
+          doneWrap.appendChild(doneBtn);
+          box.appendChild(doneWrap);
+        }
+      }
+    };
+  }
+
+  // 3. Áp dụng tương tự cho 5 bộ lọc trên thanh công cụ chính (Năm, Tháng, Ca, Project, Công đoạn)
+  const prevBuildTop = window.buildMultiSelectDropdown;
+  if (typeof prevBuildTop === 'function') {
+    window.buildMultiSelectDropdown = function(selectId) {
+      const menu = document.getElementById(selectId + '_multiMenu');
+      const wasOpen = menu ? menu.classList.contains('open') : false;
+
+      prevBuildTop(selectId);
+
+      const updatedMenu = document.getElementById(selectId + '_multiMenu');
+      if (updatedMenu) {
+        updatedMenu.style.flexDirection = 'column';
+        updatedMenu.style.flexWrap = 'nowrap';
+        updatedMenu.style.overflowX = 'hidden';
+        if (wasOpen) updatedMenu.classList.add('open');
+      }
+    };
+  }
+
+  if (typeof updateProcOeeChartOnly === 'function') updateProcOeeChartOnly();
+  if (typeof updateProcUphChartOnly === 'function') updateProcUphChartOnly();
+  if (typeof refreshAllTopFilterDropdowns === 'function') refreshAllTopFilterDropdowns();
+})();
+// ==================== [KẾT THÚC KHUNG JS 17] ====================
